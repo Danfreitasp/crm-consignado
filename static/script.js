@@ -2499,7 +2499,7 @@ document.addEventListener('DOMContentLoaded', () => {
     calcular(tipo && tipo.value === 'novo_margem' ? margem : valorBase);
 
     const modeInputs = Array.from(form.querySelectorAll('input[name="modo_simulacao"]'));
-    const modePanels = Array.from(form.querySelectorAll('[data-simulator-panel]'));
+    const modePanels = document.querySelectorAll('[data-simulator-panel]');
     const sourceInputs = Array.from(form.querySelectorAll('input[name="fonte_simulacao"]'));
     const sourcePanels = Array.from(form.querySelectorAll('[data-simulator-source-panel]'));
     const portFields = {
@@ -2547,13 +2547,22 @@ document.addEventListener('DOMContentLoaded', () => {
     const ofertaStatus = document.getElementById('portOfertaStatus');
     let contratosDoExtrato = [];
     let ofertaPortRefinAtual = null;
-    // Verdadeiro quando o saldo foi digitado/importado e não deve ser
-    // sobrescrito. Ao mexer em parcela, prazo, parcelas pagas ou taxa o modo
-    // automático volta, para o saldo acompanhar a operação.
-    let saldoManual = false;
-    // Enquanto o extrato preenche vários campos de uma vez, os eventos
-    // disparados por cada campo não devem sobrescrever o saldo importado.
     let aplicandoExtrato = false;
+    const datasInformadasInput = document.getElementById('portDatasInformadas');
+    const datasInformadas = new Set((datasInformadasInput?.value || '').split(',').filter(Boolean));
+    const camposDatasSugeridas = [portFields.dataRefinanciamento, portFields.vencimentoPort, portFields.vencimentoRefin]
+        .filter(Boolean);
+    const valoresIniciais = { taxa: '', novoPrazo: '84', coeficiente: '' };
+    let tabelaAtual = portFields.tabela?.value || '';
+    let condicoesLivres = tabelaAtual ? valoresIniciais : {
+        taxa: portFields.taxa?.value || '',
+        novoPrazo: portFields.novoPrazo?.value || '84',
+        coeficiente: portFields.coeficiente?.value || '',
+    };
+    let saldoEntrada = document.getElementById('portSaldoOriginal')?.value ?? portFields.saldo?.value ?? '';
+    let temporizadorPrevia;
+    let requisicaoPrevia;
+    let versaoPrevia = 0;
     const ofertasPortRefin = [];
     const portOutputs = {
         valorContrato: document.getElementById('portValorContrato'),
@@ -2611,8 +2620,7 @@ document.addEventListener('DOMContentLoaded', () => {
             preencherCampoExtrato(form.elements.namedItem(nome), '');
         });
         if (portFields.diaBeneficio) portFields.diaBeneficio.value = '';
-        // Sem vencimento importado, acompanha o dia da data da simulação.
-        sugerirVencimentos(diaBeneficioInformado());
+        datasInformadas.clear();
         atualizarMargemNegativa('reset');
         contratosDoExtrato = [];
         if (extratoContractSelect) {
@@ -2630,9 +2638,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!resumoOfertas || !resumoOfertasLinhas || !resumoOfertasTroco) return;
         resumoOfertas.hidden = ofertasPortRefin.length === 0;
         resumoOfertasLinhas.replaceChildren();
-        let trocoTotal = 0;
+        let centavosTrocoTotal = 0;
         ofertasPortRefin.forEach((oferta, indice) => {
-            trocoTotal += oferta.troco;
+            centavosTrocoTotal += Math.round(oferta.troco * 100);
             const linha = document.createElement('tr');
             [
                 oferta.contrato,
@@ -2663,7 +2671,7 @@ document.addEventListener('DOMContentLoaded', () => {
             linha.appendChild(acao);
             resumoOfertasLinhas.appendChild(linha);
         });
-        resumoOfertasTroco.textContent = brl(trocoTotal);
+        resumoOfertasTroco.textContent = brl(centavosTrocoTotal / 100);
         if (ofertasPortRefinInput) ofertasPortRefinInput.value = JSON.stringify(ofertasPortRefin);
         atualizarAcaoAdicionarOferta();
     }
@@ -2683,397 +2691,222 @@ document.addEventListener('DOMContentLoaded', () => {
         return String(oferta?.contrato || '').trim().toLocaleUpperCase('pt-BR');
     }
 
-    function dataFluxoQuali(valor) {
-        const data = Date.parse(`${valor}T00:00:00Z`);
-        return Number.isFinite(data) && new Date(data).toISOString().slice(0, 10) === valor ? data : NaN;
+    function definirSaldoAutomatico() {
+        if (!portFields.saldo) return;
+        const automatico = Boolean(portFields.saldoAutomatico?.checked
+            && parseCoeficiente(portFields.taxaContratoAtual?.value) > 0);
+        if (portFields.saldo.readOnly && !automatico) portFields.saldo.value = saldoEntrada;
+        portFields.saldo.readOnly = automatico;
     }
 
-    function diasFluxoQuali(primeiro, referencia, prazo) {
-        const data = new Date(primeiro);
-        return Array.from({ length: prazo }, (_, indice) => {
-            const mes = data.getUTCMonth() + indice;
-            const ultimoDia = new Date(Date.UTC(data.getUTCFullYear(), mes + 1, 0)).getUTCDate();
-            const vencimento = Date.UTC(data.getUTCFullYear(), mes, Math.min(data.getUTCDate(), ultimoDia));
-            return (vencimento - referencia) / 86400000;
+    function camposPreviaPortRefin() {
+        const campos = new URLSearchParams();
+        Object.values(portFields).forEach((campo) => {
+            if (!campo?.name || campo.disabled || (campo.type === 'checkbox' && !campo.checked)) return;
+            if (camposDatasSugeridas.includes(campo) && !datasInformadas.has(campo.name)) return;
+            campos.set(campo.name, campo === portFields.saldo ? saldoEntrada : campo.value);
         });
+        const deduzir = deduzirNegativoInputs.find((campo) => !campo.disabled && campo.checked);
+        if (deduzir) campos.set(deduzir.name, deduzir.value);
+        return campos;
     }
 
-    function coeficienteFluxoQuali(taxa, dias) {
-        return 1 / dias.reduce((total, dia) => total + Math.pow(1 + taxa, -dia / 30), 0);
+    function atualizarViabilidadePortRefin(mensagem, visivel, estado = 'attention') {
+        if (!portOutputs.viabilidade) return;
+        portOutputs.viabilidade.hidden = !visivel;
+        portOutputs.viabilidade.dataset.state = estado;
+        const texto = portOutputs.viabilidade.querySelector('span');
+        if (texto) texto.textContent = mensagem;
     }
 
-    function taxaFluxoQuali(parcela, saldo, dias) {
-        let inferior = 0;
-        let superior = 1;
-        for (let indice = 0; indice < 80; indice += 1) {
-            const taxa = (inferior + superior) / 2;
-            const valorPresente = parcela / coeficienteFluxoQuali(taxa, dias);
-            if (valorPresente > saldo) inferior = taxa;
-            else superior = taxa;
-        }
-        return (inferior + superior) / 2;
-    }
-
-    // Sem vencimento importado, usa o dia da simulação, limitado ao dia 25.
-    // Não presume que todos os contratos vencem no dia 25.
-    const DIA_BENEFICIO_PADRAO = 25;
-
-    function diaBeneficioInformado() {
-        const diaReferencia = diaDaData(portFields.dataSimulacao?.value);
-        const diaPadrao = diaReferencia ? Math.min(diaReferencia, DIA_BENEFICIO_PADRAO) : DIA_BENEFICIO_PADRAO;
-        const dia = Number(portFields.diaBeneficio?.value || diaPadrao);
-        return Number.isInteger(dia) && dia >= 1 && dia <= 31 ? dia : DIA_BENEFICIO_PADRAO;
-    }
-
-    function diaDaData(valor) {
-        const texto = String(valor || '').trim();
-        const iso = texto.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-        if (iso) return Number(iso[3]);
-        const data = texto.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/);
-        return data ? Number(data[1]) : 0;
-    }
-
-    function dataVencimentoSugerida(dataBase, dia, meses = 2) {
-        const base = dataFluxoQuali(dataBase || '');
-        if (!Number.isFinite(base) || !dia) return '';
-        const data = new Date(base);
-        const mesAlvo = new Date(Date.UTC(data.getUTCFullYear(), data.getUTCMonth() + meses, 1));
-        const ano = mesAlvo.getUTCFullYear();
-        const mes = mesAlvo.getUTCMonth();
-        const ultimoDia = new Date(Date.UTC(ano, mes + 1, 0)).getUTCDate();
-        return new Date(Date.UTC(ano, mes, Math.min(dia, ultimoDia))).toISOString().slice(0, 10);
-    }
-
-    function adicionarDiasData(dataISO, dias) {
-        const base = dataFluxoQuali(dataISO || '');
-        const quantidade = Number(dias);
-        if (!Number.isFinite(base) || !Number.isFinite(quantidade)) return '';
-        return new Date(base + Math.trunc(quantidade) * 86400000).toISOString().slice(0, 10);
-    }
-
-    // O banco libera o refinanciamento dois dias úteis depois do pagamento do
-    // benefício. Como o dia do pagamento é fixo, a data (e o valor) só muda
-    // quando vira o mês, igual à simulação do banco.
-    function dataLiberacaoQuali(referenciaISO, dia) {
-        const base = dataFluxoQuali(referenciaISO || '');
-        if (!Number.isFinite(base) || !dia) return '';
-        const data = new Date(base);
-        const ano = data.getUTCFullYear();
-        const mes = data.getUTCMonth();
-        const ultimoDia = new Date(Date.UTC(ano, mes + 1, 0)).getUTCDate();
-        let liberacao = Date.UTC(ano, mes, Math.min(dia, ultimoDia));
-        for (let uteis = 2; uteis > 0;) {
-            liberacao += 86400000;
-            const diaSemana = new Date(liberacao).getUTCDay();
-            if (diaSemana !== 0 && diaSemana !== 6) uteis -= 1;
-        }
-        return new Date(Math.max(liberacao, base)).toISOString().slice(0, 10);
-    }
-
-    // Saldo para quitação: parcela atual descontada pelas parcelas restantes
-    // à taxa informada para o contrato, estável ao alternar a tabela de refin.
-    function saldoPelaTabela(parcela, parcelas, taxaPercentual) {
-        if (parcela <= 0 || parcelas <= 0 || taxaPercentual <= 0) return 0;
-        const taxa = taxaPercentual / 100;
-        return parcela * (1 - Math.pow(1 + taxa, -parcelas)) / taxa;
-    }
-
-    function atualizarSaldoAutomatico() {
-        if (saldoManual || aplicandoExtrato) return false;
-        const taxaInformada = parseCoeficiente(portFields.taxaContratoAtual?.value);
-        // Basta a taxa do contrato ou uma tabela selecionada: o saldo depende
-        // da parcela, das parcelas restantes e da taxa, não da tabela nova.
-        const ativo = Boolean(portFields.saldoAutomatico?.checked)
-            && (Boolean(portFields.tabela?.value) || taxaInformada > 0);
-        if (portFields.saldo) portFields.saldo.readOnly = ativo;
-        if (!ativo || !portFields.saldo) return false;
-        const parcela = parseBR(portFields.parcelaAtual?.value);
-        const restantes = Math.max(0, Number(portFields.prazoContrato?.value || 0)
-            - Number(portFields.parcelasPagas?.value || 0));
-        const taxa = taxaInformada || Number(portFields.tabela?.selectedOptions?.[0]?.dataset.taxa || 0);
-        const saldo = saldoPelaTabela(parcela, restantes, taxa);
-        if (!(saldo > 0)) return false;
-        portFields.saldo.value = brl(saldo);
-        return true;
-    }
-
-    function sugerirVencimentos(dia) {
-        if (!dia) return false;
-        // A portabilidade assume o próximo vencimento do contrato atual (um
-        // mês depois); o refinanciamento começa no mês seguinte, como na Quali.
-        const vencimentoPort = dataVencimentoSugerida(portFields.dataSimulacao?.value, dia, 1);
-        const vencimentoRefinBase = dataVencimentoSugerida(portFields.dataSimulacao?.value, dia, 2);
-        const carenciaDias = Number(portFields.tabela?.selectedOptions?.[0]?.dataset.carenciaDias || 0);
-        const vencimentoRefin = carenciaDias ? adicionarDiasData(vencimentoRefinBase, carenciaDias) : vencimentoRefinBase;
-        const diasLiberacaoBenchmark = portFields.tabela?.selectedOptions?.[0]?.dataset.diasLiberacaoNewcorbanNov05;
-        const temLiberacaoBenchmark = diasLiberacaoBenchmark !== undefined && diasLiberacaoBenchmark !== '';
-        const liberacao = portFields.dataSimulacao?.value === '2026-11-05' && temLiberacaoBenchmark
-            ? adicionarDiasData(portFields.dataSimulacao.value, Number(diasLiberacaoBenchmark))
-            : dataLiberacaoQuali(portFields.dataSimulacao?.value, dia);
-        if (portFields.vencimentoPort && vencimentoPort) portFields.vencimentoPort.value = vencimentoPort;
-        if (portFields.vencimentoRefin && vencimentoRefin) portFields.vencimentoRefin.value = vencimentoRefin;
-        if (portFields.dataRefinanciamento && liberacao) portFields.dataRefinanciamento.value = liberacao;
-        return Boolean(vencimentoPort && vencimentoRefin);
-    }
-
-    function calcularPortRefin() {
-        const tabelaAtiva = portFields.tabela?.selectedOptions?.[0];
-        const usaTabela = Boolean(portFields.tabela?.value);
-        [portFields.taxa, portFields.novoPrazo, portFields.coeficiente].forEach((field) => {
-            if (field) field.readOnly = usaTabela;
+    function aplicarPreviaPortRefin(payload, campos) {
+        const { resultado, datas, taxa_nova, coeficiente_port_refin } = payload;
+        const temDados = Boolean(portFields.tabela?.value)
+            || [portFields.parcelaAtual, portFields.saldo, portFields.novaParcela, portFields.taxa,
+                portFields.coeficiente].some((campo) => parseBR(campo?.value) > 0);
+        camposDatasSugeridas.forEach((campo) => {
+            if (!datasInformadas.has(campo.name)) campo.value = datas[campo.name] || '';
         });
-        if (usaTabela) {
-            if (portFields.taxa) portFields.taxa.value = String(tabelaAtiva.dataset.taxa).replace('.', ',');
-            if (portFields.novoPrazo) portFields.novoPrazo.value = tabelaAtiva.dataset.prazo;
+        if (portFields.saldo?.readOnly && resultado.saldo_automatico) {
+            portFields.saldo.value = brl(resultado.saldo_quitacao);
         }
-        atualizarSaldoAutomatico();
-        const parcelaAtual = parseBR(portFields.parcelaAtual?.value);
-        const saldo = parseBR(portFields.saldo?.value);
-        const prazoNovo = Math.max(0, Number(portFields.novoPrazo?.value || 0));
-        const novaParcelaInformada = parseBR(portFields.novaParcela?.value);
-        const margemImportada = parseBR(portFields.margemImportada?.value);
-        const deduzirNegativo = deduzirNegativoInputs.find((input) => input.checked)?.value === 'sim';
-        const negativoDeduzido = deduzirNegativo && margemImportada < 0 ? Math.abs(margemImportada) : 0;
-        const novaParcela = negativoDeduzido
-            ? Math.max(0, parcelaAtual - negativoDeduzido)
-            : (novaParcelaInformada || parcelaAtual);
-        const taxaMensal = parseCoeficiente(portFields.taxa?.value);
-        const coeficienteInformado = parseCoeficiente(portFields.coeficiente?.value);
-        const tabelaSelecionada = portFields.tabela?.selectedOptions?.[0];
-        const descontosInformados = Boolean(portFields.descontosBanco?.value.trim());
-        const descontosBanco = parseBR(portFields.descontosBanco?.value);
-        const usaQuali = Boolean(portFields.tabela?.value);
-        const dataSimulacao = dataFluxoQuali(portFields.dataSimulacao?.value || '');
-        const dataRefinanciamento = dataFluxoQuali(portFields.dataRefinanciamento?.value || '');
-        const diasAteLiberacao = (dataRefinanciamento - dataSimulacao) / 86400000;
-        const carenciaDias = Number(tabelaSelecionada?.dataset.carenciaDias || 0);
-        const vencimentoRefinPadrao = adicionarDiasData(
-            dataVencimentoSugerida(portFields.dataSimulacao?.value, diaBeneficioInformado(), 2),
-            carenciaDias,
-        );
-        const fatorBenchmark = Number(tabelaSelecionada?.dataset.fatorLiquidoNewcorbanNov05 || 0);
-        const diasLiberacaoBenchmark = tabelaSelecionada?.dataset.diasLiberacaoNewcorbanNov05;
-        const dataRefinBenchmark = diasLiberacaoBenchmark !== '' && diasLiberacaoBenchmark !== undefined
-            ? adicionarDiasData('2026-11-05', Number(diasLiberacaoBenchmark))
-            : '';
-        const fluxoBenchmark = portFields.dataSimulacao?.value === '2026-11-05'
-            && portFields.dataRefinanciamento?.value === dataRefinBenchmark
-            && portFields.vencimentoRefin?.value === vencimentoRefinPadrao;
-        const fatorLiquido = Number((fluxoBenchmark && fatorBenchmark > 0
-            ? fatorBenchmark
-            : diasAteLiberacao === 0
-                ? tabelaSelecionada?.dataset.fatorLiquidoMesmoDia
-                : diasAteLiberacao === 2
-                    ? (tabelaSelecionada?.dataset.fatorLiquidoDoisDias || tabelaSelecionada?.dataset.fatorLiquido)
-                    : tabelaSelecionada?.dataset.fatorLiquido) || 1);
-        const vencimentoPort = dataFluxoQuali(portFields.vencimentoPort?.value || '');
-        const vencimentoRefin = dataFluxoQuali(portFields.vencimentoRefin?.value || '');
-        const fluxoValido = [dataSimulacao, dataRefinanciamento, vencimentoPort, vencimentoRefin].every(Number.isFinite)
-            && dataRefinanciamento >= dataSimulacao && vencimentoPort > dataSimulacao && vencimentoRefin > dataRefinanciamento;
-        const parcelasRestantes = Math.max(0, Number(portFields.prazoContrato?.value || 0) - Number(portFields.parcelasPagas?.value || 0));
-        const comissaoRaw = tabelaSelecionada?.dataset.comissaoPercentual;
-        const comissaoPercentual = comissaoRaw ? Number(comissaoRaw) : null;
-        let coeficiente = coeficienteInformado;
-        let origem = portFields.tabela?.value ? `Tabela Quali ${portFields.tabela.value}` : 'Coeficiente informado';
-
-        if (usaQuali && fluxoValido && taxaMensal > 0 && prazoNovo > 0) {
-            coeficiente = coeficienteFluxoQuali(taxaMensal / 100, diasFluxoQuali(vencimentoRefin, dataRefinanciamento, prazoNovo));
-            if (portFields.coeficiente) portFields.coeficiente.value = coeficiente.toFixed(12);
+        if (resultado.tabela_codigo) {
+            if (portFields.novoPrazo) portFields.novoPrazo.value = String(resultado.novo_prazo);
+            if (portFields.taxa) portFields.taxa.value = String(taxa_nova).replace('.', ',');
+            if (portFields.coeficiente) portFields.coeficiente.value = coeficiente_port_refin
+                ? Number(coeficiente_port_refin).toFixed(12) : '';
         }
-
-        if (!coeficiente && taxaMensal > 0 && prazoNovo > 0) {
-            const taxa = taxaMensal / 100;
-            coeficiente = taxa / (1 - Math.pow(1 + taxa, -prazoNovo));
-            origem = 'Calculado pela taxa mensal';
-        }
-
-        const arredondarCentavos = (valor) => Math.round((valor + Number.EPSILON) * 100) / 100;
-        const valorContrato = coeficiente > 0 && coeficiente <= 1 ? arredondarCentavos(novaParcela / coeficiente) : 0;
-        let saldoConsiderado = arredondarCentavos(saldo);
-        let taxaPortabilidade = 0;
-        if (usaQuali && fluxoValido && parcelasRestantes > 0 && parcelaAtual > 0 && saldo > 0) {
-            taxaPortabilidade = taxaFluxoQuali(parcelaAtual, saldo, diasFluxoQuali(vencimentoPort, dataSimulacao, parcelasRestantes));
-            saldoConsiderado = arredondarCentavos(saldo * Math.pow(1 + taxaPortabilidade, (dataRefinanciamento - dataSimulacao) / 86400000 / 30));
-        }
-        const trocoBruto = arredondarCentavos(valorContrato - saldoConsiderado);
-        const trocoAutomatico = trocoBruto > 0 ? arredondarCentavos(trocoBruto * (usaQuali ? fatorLiquido : 1)) : trocoBruto;
-        const troco = descontosInformados
-            ? arredondarCentavos(valorContrato - arredondarCentavos(saldo) - arredondarCentavos(descontosBanco))
-            : trocoAutomatico;
-        const descontosEstimados = arredondarCentavos(valorContrato - saldo - trocoAutomatico);
-        const comissaoPortabilidade = comissaoPercentual === null ? null : saldo * (comissaoPercentual / 100);
-        const comissaoRefinanciamento = comissaoPercentual === null ? null : Math.max(0, troco) * (comissaoPercentual / 100);
-        const comissaoTotal = comissaoPercentual === null ? null : comissaoPortabilidade + comissaoRefinanciamento;
-        const erros = [];
-        const avisos = [];
-        if (parcelaAtual <= 0) erros.push('Informe a parcela atual.');
-        if (saldo <= 0) erros.push('Informe o saldo para quitação.');
-        if (prazoNovo <= 0) erros.push('Informe o novo prazo.');
-        if (coeficiente <= 0) erros.push('Informe a taxa ou o coeficiente.');
-        if (coeficiente > 1) erros.push('O coeficiente precisa ser menor ou igual a 1.');
-        if (descontosBanco < 0) erros.push('Os descontos do banco não podem ser negativos.');
-        if (usaQuali && parcelasRestantes <= 0) erros.push('Informe prazo original e parcelas pagas para calcular as parcelas restantes.');
-        if (usaQuali && !fluxoValido) erros.push('Revise as datas dos vencimentos da simulação.');
-        const saldoMinimoTabela = Number(tabelaSelecionada?.dataset.saldoMinimo || 0);
-        const saldoMaximoTabela = Number(tabelaSelecionada?.dataset.saldoMaximo || 0);
-        if (usaQuali && saldo > 0 && saldoMinimoTabela > 0 && saldo < saldoMinimoTabela) {
-            erros.push(`O saldo devedor mínimo desta tabela é de ${brl(saldoMinimoTabela)}.`);
-        }
-        if (usaQuali && saldo > 0 && saldoMaximoTabela > 0 && saldo > saldoMaximoTabela) {
-            erros.push(`Valor máximo do saldo devedor é de ${brl(saldoMaximoTabela)}.`);
-        }
-        const taxaMaximaPortabilidade = Number(tabelaSelecionada?.dataset.taxaMaximaPortabilidade || 0);
-        if (usaQuali && taxaMaximaPortabilidade > 0
-            && taxaPortabilidade * 100 > taxaMaximaPortabilidade + 0.000001) {
-            avisos.push(`Taxa máxima da portabilidade é de ${taxaMaximaPortabilidade.toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 })}%.`);
-        }
-
-        if (portOutputs.valorContrato) portOutputs.valorContrato.textContent = brl(valorContrato);
-        if (portOutputs.troco) portOutputs.troco.textContent = brl(troco);
-        const trocoLabel = document.getElementById('portTrocoLabel');
-        if (trocoLabel) trocoLabel.textContent = 'Troco estimado';
+        if (portOutputs.valorContrato) portOutputs.valorContrato.textContent = brl(resultado.valor_contrato);
+        if (portOutputs.troco) portOutputs.troco.textContent = brl(resultado.troco);
         const descontosLabel = document.getElementById('portDescontosEstimados');
-        if (descontosLabel) descontosLabel.textContent = descontosInformados
+        if (descontosLabel) descontosLabel.textContent = resultado.descontos_informados
             ? 'Total informado substitui a estimativa automática.'
-            : `Automático: ${brl(descontosEstimados)} (atualização do saldo e desconto líquido).`;
+            : `Automático: ${brl(resultado.descontos_banco)} (atualização do saldo e desconto líquido).`;
         if (portOutputs.comissaoPercentual) {
-            portOutputs.comissaoPercentual.textContent = comissaoPercentual === null
+            const comissao = resultado.comissao_percentual;
+            portOutputs.comissaoPercentual.textContent = comissao === null
                 ? 'a confirmar'
-                : `${comissaoPercentual.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+                : `${valorBR(comissao)}%`;
         }
-        if (portOutputs.comissaoTotal) {
-            portOutputs.comissaoTotal.textContent = comissaoPercentual === null ? 'a confirmar' : brl(comissaoTotal);
+        if (portOutputs.comissaoTotal) portOutputs.comissaoTotal.textContent = resultado.comissao_total === null
+            ? 'a confirmar' : brl(resultado.comissao_total);
+        if (portOutputs.coeficiente) portOutputs.coeficiente.textContent = resultado.coeficiente
+            ? Number(resultado.coeficiente).toFixed(8) : '-';
+        if (portOutputs.origem) portOutputs.origem.textContent = resultado.coeficiente
+            ? resultado.origem_coeficiente : 'Informe taxa ou coeficiente';
+        const avisos = [...resultado.avisos];
+        if (resultado.tabela_codigo && resultado.comissao_percentual === null) {
+            avisos.push('Comissão desta tabela ainda precisa ser confirmada no NewCorban.');
         }
-        if (portOutputs.coeficiente) portOutputs.coeficiente.textContent = coeficiente ? coeficiente.toFixed(8) : '-';
-        if (portOutputs.origem) portOutputs.origem.textContent = coeficiente ? origem : 'Informe taxa ou coeficiente';
+        const indicacao = resultado.troco < 0
+            ? 'O novo contrato não cobre o saldo para quitação.'
+            : resultado.troco === 0 ? 'Operação sem troco.' : 'Operação com troco positivo.';
+        const mensagem = resultado.erros.length ? resultado.erros.join(' ') : [indicacao, ...avisos].join(' ');
+        atualizarViabilidadePortRefin(mensagem, temDados, resultado.pode_inserir_proposta && !avisos.length ? 'ok' : 'attention');
 
-        let aviso = erros.join(' ');
-        let estado = 'attention';
-        const temDados = [parcelaAtual, saldo, novaParcela, taxaMensal, coeficienteInformado].some((valor) => valor > 0)
-            || Boolean(portFields.tabela?.value);
-        if (!temDados) {
-            aviso = 'Preencha os dados para verificar o troco estimado.';
-        } else if (!erros.length && troco >= 0) {
-            const complementos = [...avisos];
-            if (usaQuali && comissaoPercentual === null) {
-                complementos.push('Comissão desta tabela ainda precisa ser confirmada no NewCorban.');
-            }
-            aviso = ['Operação com troco positivo.', ...complementos].join(' ');
-            estado = complementos.length ? 'attention' : 'ok';
-        } else if (!erros.length) {
-            aviso = 'O novo contrato não cobre o saldo para quitação.';
-        }
-        if (portOutputs.viabilidade) {
-            portOutputs.viabilidade.hidden = !temDados;
-            portOutputs.viabilidade.dataset.state = estado;
-            const texto = portOutputs.viabilidade.querySelector('span');
-            if (texto) texto.textContent = aviso;
-        }
-        if (portOutputs.inserirProposta) {
-            portOutputs.inserirProposta.hidden = modoAtual() !== 'port_refin' || Boolean(erros.length) || troco < 0
-                || (usaQuali && comissaoPercentual === null);
-        }
-        ofertaPortRefinAtual = !erros.length && troco >= 0 && modoAtual() === 'port_refin'
-            && !(usaQuali && comissaoPercentual === null)
-            ? {
-                contrato: [bancoAtualInput?.value.trim() || 'Banco não informado', numeroContratoInput?.value.trim() || 'Sem número'].join(' · '),
-                parcelaAtual,
-                saldo,
-                descontosBanco: descontosInformados ? descontosBanco : null,
-                dataSimulacao: portFields.dataSimulacao?.value,
-                dataRefinanciamento: portFields.dataRefinanciamento?.value,
-                primeiroVencimentoPort: portFields.vencimentoPort?.value,
-                primeiroVencimentoRefin: portFields.vencimentoRefin?.value,
-                tabela: portFields.tabela?.value ? `Quali ${portFields.tabela.value}` : 'Cálculo livre',
-                novaParcela,
-                valorContrato,
-                troco,
-                prazoContrato: Math.max(0, Math.trunc(Number(portFields.prazoContrato?.value || 0))),
-                parcelasPagas: Math.max(0, Math.trunc(Number(portFields.parcelasPagas?.value || 0))),
-                parcelasRestantes: Math.max(0, Math.trunc(Number(portFields.prazoContrato?.value || 0)) - Math.trunc(Number(portFields.parcelasPagas?.value || 0))),
-                taxaContratoAtual: parseCoeficiente(portFields.taxaContratoAtual?.value),
-                dataAverbacao: dataAverbacaoInput?.value.trim() || '',
-                tabelaPortRefin: portFields.tabela?.value || '',
-                novoPrazo: prazoNovo,
-                taxaNova: taxaMensal,
-                coeficientePortRefin: coeficienteInformado,
-                margemImportada,
-                deduzirNegativo,
-            }
-            : null;
+        ofertaPortRefinAtual = resultado.pode_inserir_proposta ? {
+            contrato: [bancoAtualInput?.value.trim() || 'Banco não informado', numeroContratoInput?.value.trim() || 'Sem número'].join(' · '),
+            parcelaAtual: resultado.parcela_atual,
+            saldo: resultado.saldo_quitacao,
+            saldoEntrada: resultado.saldo_corban,
+            saldoAutomatico: campos.has('saldo_automatico'),
+            diaBeneficio: campos.get('dia_pagamento_beneficio') || '',
+            descontosBanco: resultado.descontos_informados ? resultado.descontos_banco : null,
+            dataSimulacao: datas.data_simulacao,
+            dataRefinanciamento: datas.data_refinanciamento,
+            primeiroVencimentoPort: datas.primeiro_vencimento_port,
+            primeiroVencimentoRefin: datas.primeiro_vencimento_refin,
+            tabela: resultado.tabela_codigo ? `Quali ${resultado.tabela_codigo}` : 'Cálculo livre',
+            novaParcela: resultado.nova_parcela,
+            valorContrato: resultado.valor_contrato,
+            troco: resultado.troco,
+            prazoContrato: campos.get('prazo_contrato') || 0,
+            parcelasPagas: campos.get('parcelas_pagas') || 0,
+            parcelasRestantes: resultado.parcelas_abertas,
+            taxaContratoAtual: campos.get('taxa_contrato_atual') || 0,
+            dataAverbacao: dataAverbacaoInput?.value.trim() || '',
+            tabelaPortRefin: resultado.tabela_codigo,
+            novoPrazo: resultado.novo_prazo,
+            taxaNova: taxa_nova,
+            coeficientePortRefin: campos.get('coeficiente_port_refin') || 0,
+            margemImportada: resultado.margem_disponivel_importada,
+            deduzirNegativo: campos.get('deduzir_negativo') === 'sim',
+        } : null;
         atualizarAcaoAdicionarOferta();
+
         if (negativeHelp) {
-            if (margemImportada < 0 && deduzirNegativo) {
-                negativeHelp.textContent = `${brl(Math.abs(margemImportada))} deduzidos: a nova parcela calculada é ${brl(novaParcela)}.`;
-            } else if (margemImportada < 0) {
-                negativeHelp.textContent = `Margem negativa de ${brl(Math.abs(margemImportada))} ignorada; a nova parcela não foi reduzida por ela.`;
-            } else if (margemImportada > 0) {
-                negativeHelp.textContent = `Margem positiva de ${brl(margemImportada)}: não há valor negativo para deduzir.`;
+            const margem = resultado.margem_disponivel_importada;
+            if (resultado.deduziu_negativo) {
+                negativeHelp.textContent = `${brl(resultado.valor_negativo_deduzido)} deduzidos: a nova parcela calculada é ${brl(resultado.nova_parcela)}.`;
+            } else if (margem < 0) {
+                negativeHelp.textContent = `Margem negativa de ${brl(Math.abs(margem))} ignorada; a nova parcela não foi reduzida por ela.`;
+            } else if (margem > 0) {
+                negativeHelp.textContent = `Margem positiva ou zerada: não há valor negativo para deduzir.`;
             } else {
                 negativeHelp.textContent = 'Por padrão, a margem negativa importada não altera a nova parcela.';
             }
         }
+        atualizarMensagemPortRefin(resultado);
+    }
 
-        const bancoAtual = form.elements.namedItem('banco_atual')?.value.trim() || 'não informado';
-        const saudacao = new Date().getHours() < 12 ? 'Bom dia' : 'Boa tarde';
+    let ultimaPreviaPortRefin = null;
+
+    function atualizarMensagemPortRefin(resultado = ultimaPreviaPortRefin) {
+        if (!resultado) return;
+        ultimaPreviaPortRefin = resultado;
         const modelo = mensagemModelo?.value || mensagemModeloPadrao;
-        const mensagem = preencherModeloMensagem(modelo, {
-            saudacao,
-            banco_atual: bancoAtual,
-            parcela_atual: valorBR(parcelaAtual),
-            nova_parcela: valorBR(novaParcela),
-            troco: valorBR(troco),
+        atualizarResumo(preencherModeloMensagem(modelo, {
+            saudacao: new Date().getHours() < 12 ? 'Bom dia' : 'Boa tarde',
+            banco_atual: bancoAtualInput?.value.trim() || 'não informado',
+            parcela_atual: valorBR(resultado.parcela_atual),
+            nova_parcela: valorBR(resultado.nova_parcela),
+            troco: valorBR(resultado.troco),
+        }));
+    }
+
+    function cancelarPreviaPortRefin() {
+        window.clearTimeout(temporizadorPrevia);
+        requisicaoPrevia?.abort();
+        versaoPrevia += 1;
+        ofertaPortRefinAtual = null;
+        ultimaPreviaPortRefin = null;
+        atualizarAcaoAdicionarOferta();
+    }
+
+    function calcularPortRefin() {
+        if (modoAtual() !== 'port_refin' || aplicandoExtrato) return;
+        cancelarPreviaPortRefin();
+        definirSaldoAutomatico();
+        atualizarResumo('');
+        [portOutputs.valorContrato, portOutputs.troco, portOutputs.comissaoPercentual, portOutputs.comissaoTotal,
+            portOutputs.coeficiente, portOutputs.origem, document.getElementById('portDescontosEstimados')].forEach((campo) => {
+            if (campo) campo.textContent = '—';
         });
-        atualizarResumo(mensagem);
+        atualizarViabilidadePortRefin('Calculando a prévia…', true);
+        const versao = versaoPrevia;
+        temporizadorPrevia = window.setTimeout(async () => {
+            const controle = new AbortController();
+            requisicaoPrevia = controle;
+            const campos = camposPreviaPortRefin();
+            try {
+                const resposta = await fetch(form.dataset.previaPortRefin, {
+                    method: 'POST', body: campos, signal: controle.signal,
+                });
+                const payload = await resposta.json();
+                if (versao !== versaoPrevia) return;
+                if (resposta.status === 422 && payload.erro) {
+                    atualizarViabilidadePortRefin(payload.erro, true);
+                    return;
+                }
+                if (!resposta.ok) throw new Error('Falha ao calcular a prévia.');
+                aplicarPreviaPortRefin(payload, campos);
+            } catch (erro) {
+                if (erro.name !== 'AbortError' && versao === versaoPrevia) {
+                    atualizarViabilidadePortRefin('A prévia está indisponível. Use Calcular para tentar novamente.', true);
+                }
+            }
+        }, 140);
     }
 
     function aplicarTabelaPortRefin() {
-        if (portFields.descontosBanco) portFields.descontosBanco.value = '';
         const option = portFields.tabela?.selectedOptions?.[0];
-        [portFields.taxa, portFields.novoPrazo, portFields.coeficiente].forEach((field) => {
-            if (field) field.readOnly = Boolean(option?.value);
-        });
-        if (!option?.value) {
-            sugerirVencimentos(diaBeneficioInformado());
-            calcularPortRefin();
-            return;
+        const codigo = option?.value || '';
+        if (codigo === tabelaAtual) return;
+        if (!tabelaAtual) {
+            condicoesLivres = {
+                taxa: portFields.taxa?.value || '',
+                novoPrazo: portFields.novoPrazo?.value || '84',
+                coeficiente: portFields.coeficiente?.value || '',
+            };
         }
-        if (portFields.taxa) portFields.taxa.value = String(option.dataset.taxa || '').replace('.', ',');
-        if (portFields.novoPrazo) portFields.novoPrazo.value = option.dataset.prazo || '';
-        if (portFields.coeficiente) portFields.coeficiente.value = option.dataset.coeficiente || '';
-        // Com tabela selecionada o saldo acompanha a parcela, o prazo e as
-        // parcelas pagas do contrato, independentemente de ajuste manual.
-        saldoManual = false;
-        if (portFields.saldoAutomatico) portFields.saldoAutomatico.checked = true;
-        sugerirVencimentos(diaBeneficioInformado());
+        tabelaAtual = codigo;
+        if (portFields.descontosBanco) portFields.descontosBanco.value = '';
+        const condicoes = codigo ? {
+            taxa: String(option.dataset.taxa || '').replace('.', ','),
+            novoPrazo: option.dataset.prazo || '',
+            coeficiente: '',
+        } : condicoesLivres;
+        Object.entries(condicoes).forEach(([nome, valor]) => {
+            if (!portFields[nome]) return;
+            portFields[nome].readOnly = Boolean(codigo);
+            portFields[nome].value = valor;
+        });
         calcularPortRefin();
     }
 
     function recalcularSaldoContrato() {
         const parcela = parseBR(portFields.parcelaAtual?.value);
-        const prazoOriginal = Math.max(0, Math.trunc(Number(portFields.prazoContrato?.value || 0)));
-        const parcelasPagas = Math.max(0, Math.trunc(Number(portFields.parcelasPagas?.value || 0)));
-        const parcelasRestantes = Math.max(0, prazoOriginal - parcelasPagas);
-        const taxaTabela = Number(portFields.tabela?.selectedOptions?.[0]?.dataset.taxa || 0);
-        const taxaInformada = parseCoeficiente(portFields.taxaContratoAtual?.value);
-        const taxaPercentual = taxaInformada || taxaTabela;
-
-        if (!parcela || !prazoOriginal || !parcelasRestantes || taxaPercentual <= 0) {
+        const restantes = Number(portFields.prazoContrato?.value || 0) - Number(portFields.parcelasPagas?.value || 0);
+        if (!(parcela > 0) || !(restantes > 0) || !(parseCoeficiente(portFields.taxaContratoAtual?.value) > 0)) {
             if (saldoRecalculadoStatus) {
-                saldoRecalculadoStatus.textContent = 'Informe parcela atual, prazo original, parcelas pagas e uma taxa maior que zero.';
+                saldoRecalculadoStatus.textContent = 'Informe parcela atual, prazo original, parcelas pagas e a taxa atual do contrato.';
             }
             return;
         }
-
-        const taxaDecimal = taxaPercentual / 100;
-        const saldoAtualizado = parcela * (1 - Math.pow(1 + taxaDecimal, -parcelasRestantes)) / taxaDecimal;
-        saldoManual = false;
         if (portFields.saldoAutomatico) portFields.saldoAutomatico.checked = true;
-        if (portFields.saldo) portFields.saldo.value = brl(saldoAtualizado);
         if (portFields.descontosBanco) portFields.descontosBanco.value = '';
         if (saldoRecalculadoStatus) {
-            const origemTaxa = taxaInformada ? 'taxa informada para o contrato' : `tabela ${portFields.tabela.value}`;
-            saldoRecalculadoStatus.textContent = `Saldo recalculado em ${brl(saldoAtualizado)} para ${parcelasRestantes} parcelas restantes pela ${origemTaxa}.`;
+            saldoRecalculadoStatus.textContent = `Saldo recalculado pela taxa atual do contrato para ${restantes} parcelas restantes.`;
         }
         calcularPortRefin();
     }
@@ -3119,7 +2952,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (portFields.parcelasPagas) portFields.parcelasPagas.value = String(parcelasPagas);
         // O cálculo partiu do saldo informado; não o substitui pelo saldo
         // arredondado a partir das parcelas.
-        saldoManual = true;
+        if (portFields.saldoAutomatico) portFields.saldoAutomatico.checked = false;
         if (saldoRecalculadoStatus) {
             saldoRecalculadoStatus.textContent = `Estimativa pelo saldo: ${parcelasPagas} pagas e ${parcelasRestantes} restantes, à taxa de ${taxaPercentual.toLocaleString('pt-BR')}% a.m. Confirme com o extrato.`;
         }
@@ -3248,7 +3081,7 @@ document.addEventListener('DOMContentLoaded', () => {
         preencherCampoExtrato(portFields.parcelasPagas, contrato.parcelas_pagas);
         preencherCampoExtrato(portFields.taxaContratoAtual, Number(contrato.taxa).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 }));
         aplicandoExtrato = false;
-        saldoManual = true;
+        datasInformadas.clear();
         if (portFields.saldoAutomatico) portFields.saldoAutomatico.checked = false;
         if (saldoRecalculadoStatus) {
             saldoRecalculadoStatus.textContent = `Saldo estimado em ${brl(contrato.saldo_calculado)} para ${contrato.parcelas_restantes} parcelas restantes à taxa de ${Number(contrato.taxa).toLocaleString('pt-BR')}% a.m.`;
@@ -3312,7 +3145,7 @@ document.addEventListener('DOMContentLoaded', () => {
         modePanels.forEach((panel) => { panel.hidden = panel.dataset.simulatorPanel !== atual; });
         if (atual === 'port_refin') calcularPortRefin();
         else {
-            if (portOutputs.inserirProposta) portOutputs.inserirProposta.hidden = true;
+            cancelarPreviaPortRefin();
             calcular(tipo && tipo.value === 'novo_margem' ? margem : valorBase);
         }
     }
@@ -3322,10 +3155,35 @@ document.addEventListener('DOMContentLoaded', () => {
         limparDadosDaFonteAnterior();
         atualizarFonteSimulacao();
     }));
-    if (portFields.tabela) portFields.tabela.addEventListener('change', aplicarTabelaPortRefin);
+    if (portFields.tabela) {
+        const tabela = portFields.tabela;
+        tabela.addEventListener('change', aplicarTabelaPortRefin);
+        const filtro = document.getElementById('portFiltroCarencia');
+        if (filtro) {
+            function filtrarTabelasPorCarencia(comCarencia) {
+                filtro.setAttribute('aria-pressed', String(comCarencia));
+                filtro.classList.toggle('btn-primary', comCarencia);
+                filtro.querySelector('span').textContent = comCarencia ? 'Com carência (90D)' : 'Sem carência';
+                for (const opcao of tabela.options) {
+                    const ocultar = Boolean(opcao.value) && (opcao.dataset.carenciaDias === '90') !== comCarencia;
+                    opcao.hidden = ocultar;
+                    opcao.disabled = ocultar;
+                }
+                if (tabela.selectedOptions[0]?.disabled || tabela.selectedIndex === -1) {
+                    tabela.value = '';
+                    aplicarTabelaPortRefin();
+                }
+            }
+
+            filtrarTabelasPorCarencia(tabela.selectedOptions[0]?.dataset.carenciaDias === '90');
+            filtro.disabled = false;
+            filtro.addEventListener('click', () => {
+                filtrarTabelasPorCarencia(filtro.getAttribute('aria-pressed') !== 'true');
+            });
+        }
+    }
     if (portFields.saldoAutomatico) portFields.saldoAutomatico.addEventListener('change', () => {
-        saldoManual = !portFields.saldoAutomatico.checked;
-        atualizarSaldoAutomatico();
+        if (!portFields.saldoAutomatico.checked && portFields.saldo) portFields.saldo.value = saldoEntrada;
         calcularPortRefin();
     });
     if (recalcularSaldo) recalcularSaldo.addEventListener('click', recalcularSaldoContrato);
@@ -3343,69 +3201,40 @@ document.addEventListener('DOMContentLoaded', () => {
         if (ofertaStatus) ofertaStatus.textContent = 'Oferta adicionada ao resumo.';
         atualizarResumoOfertas();
     });
-    // Parcela, prazo, parcelas pagas e taxa atual são a base do saldo: ao
-    // mudar qualquer um deles o modo automático volta e o saldo é recalculado.
-    [portFields.parcelaAtual, portFields.prazoContrato, portFields.parcelasPagas,
-        portFields.taxaContratoAtual].forEach((field) => {
-        if (!field) return;
-        ['input', 'change'].forEach((evento) => {
-            field.addEventListener(evento, () => {
-                if (aplicandoExtrato) return;
-                saldoManual = false;
-                if (portFields.saldoAutomatico) portFields.saldoAutomatico.checked = true;
-            });
+    [portFields.taxa, portFields.novoPrazo, portFields.coeficiente].forEach((campo) => {
+        if (campo) campo.readOnly = Boolean(tabelaAtual);
+    });
+    form.addEventListener('crm:contrato-corban-importado', () => {
+        datasInformadas.clear();
+        calcularPortRefin();
+    });
+    form.addEventListener('formdata', ({ formData }) => {
+        if (modoAtual() !== 'port_refin') return;
+        formData.set('saldo_quitacao', saldoEntrada);
+        formData.set('datas_port_refin_informadas', [...datasInformadas].join(','));
+        camposDatasSugeridas.forEach((campo) => {
+            if (!datasInformadas.has(campo.name)) formData.delete(campo.name);
         });
     });
-    // Já o saldo digitado é manual: não pode ser sobrescrito enquanto o
-    // usuário estiver informando um valor do banco.
-    if (portFields.saldo) {
-        ['input', 'change'].forEach((evento) => {
-            portFields.saldo.addEventListener(evento, () => {
-                if (aplicandoExtrato) return;
-                saldoManual = true;
-                if (portFields.saldoAutomatico) portFields.saldoAutomatico.checked = false;
-            });
-        });
-    }
     Object.values(portFields).forEach((field) => {
-        if (!field) return;
-        if (field !== portFields.descontosBanco && field !== portFields.tabela) {
-            field.addEventListener('input', () => {
-                if (portFields.descontosBanco) portFields.descontosBanco.value = '';
-            });
-        }
-        field.addEventListener('input', calcularPortRefin);
-        field.addEventListener('change', calcularPortRefin);
-    });
-    if (portFields.diaBeneficio) {
-        ['input', 'change'].forEach((evento) => {
-            portFields.diaBeneficio.addEventListener(evento, () => {
-                if (sugerirVencimentos(diaBeneficioInformado())) calcularPortRefin();
-            });
-        });
-    }
-    if (portFields.dataSimulacao) {
-        portFields.dataSimulacao.addEventListener('change', () => {
-            if (sugerirVencimentos(diaBeneficioInformado())) calcularPortRefin();
-        });
-    }
-    // Permite copiar o vencimento mostrado pelo banco (ex.: 03/01/2027) e
-    // deduzir o dia do benefício e o outro vencimento automaticamente.
-    function sincronizarVencimento(campo, outroCampo, meses) {
-        if (!campo) return;
-        campo.addEventListener('change', () => {
-            const dia = diaDaData(campo.value);
-            if (!dia) return;
-            if (portFields.diaBeneficio) portFields.diaBeneficio.value = String(dia);
-            const liberacao = dataLiberacaoQuali(portFields.dataSimulacao?.value, dia);
-            if (liberacao && portFields.dataRefinanciamento) portFields.dataRefinanciamento.value = liberacao;
-            const outro = dataVencimentoSugerida(campo.value, dia, meses);
-            if (outro && outroCampo) outroCampo.value = outro;
+        if (!field || field === portFields.tabela || field === portFields.saldoAutomatico) return;
+        const atualizarCampo = () => {
+            if (field === portFields.saldo) {
+                saldoEntrada = field.value;
+                if (portFields.saldoAutomatico) portFields.saldoAutomatico.checked = false;
+            }
+            if (camposDatasSugeridas.includes(field)) {
+                if (field.value) datasInformadas.add(field.name);
+                else datasInformadas.delete(field.name);
+            }
             calcularPortRefin();
-        });
-    }
-    sincronizarVencimento(portFields.vencimentoPort, portFields.vencimentoRefin, 1);
-    sincronizarVencimento(portFields.vencimentoRefin, portFields.vencimentoPort, -1);
+        };
+        field.addEventListener('input', atualizarCampo);
+        field.addEventListener('change', atualizarCampo);
+    });
+    [bancoAtualInput, numeroContratoInput, dataAverbacaoInput].forEach((campo) => {
+        campo?.addEventListener('input', calcularPortRefin);
+    });
     deduzirNegativoInputs.forEach((input) => input.addEventListener('change', () => {
         if (portFields.descontosBanco) portFields.descontosBanco.value = '';
         calcularPortRefin();
@@ -3425,14 +3254,14 @@ document.addEventListener('DOMContentLoaded', () => {
     if (mensagemModelo) {
         mensagemModelo.addEventListener('input', () => {
             try { localStorage.setItem(mensagemModeloStorageKey, mensagemModelo.value); } catch (e) {}
-            calcularPortRefin();
+            atualizarMensagemPortRefin();
         });
     }
     if (restaurarMensagem && mensagemModelo) {
         restaurarMensagem.addEventListener('click', () => {
             mensagemModelo.value = mensagemModeloPadrao;
             try { localStorage.removeItem(mensagemModeloStorageKey); } catch (e) {}
-            calcularPortRefin();
+            atualizarMensagemPortRefin();
             mensagemModelo.focus();
         });
     }

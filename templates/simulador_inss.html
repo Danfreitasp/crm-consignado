@@ -11,7 +11,7 @@
         </div>
     </div>
 
-    <form method="post" class="stack simulator-form" id="simuladorInssForm">
+    <form method="post" class="stack simulator-form" id="simuladorInssForm" data-previa-port-refin="{{ url_for('api_previa_port_refin') }}">
         <div hidden aria-hidden="true">
             <input name="nome" value="{{ dados.nome }}">
             <input name="cpf" value="{{ dados.cpf }}">
@@ -21,6 +21,8 @@
             <input name="endereco" value="{{ dados.endereco }}">
             <textarea name="dados_bancarios">{{ dados.dados_bancarios }}</textarea>
             <input name="ofertas_port_refin" id="portOfertasPortRefin" value="[]">
+            <input type="hidden" id="portDatasInformadas" name="datas_port_refin_informadas" value="{{ dados.datas_port_refin_informadas or '' }}">
+            <input type="hidden" id="portSaldoOriginal" value="{{ br_moeda(resultado.saldo_corban if resultado and modo == 'port_refin' else dados.saldo_quitacao) }}">
         </div>
         <input type="hidden" name="tipo_operacao" id="simTipoOperacao" value="{{ dados.tipo_operacao or 'novo_valor' }}">
         <div class="simulator-mode-switch" role="radiogroup" aria-label="Tipo de simulação">
@@ -124,7 +126,7 @@
                     <label>Prazo original<input name="prazo_contrato" id="portPrazoContrato" value="{{ dados.prazo_contrato or '' }}" type="number" min="0" step="1" placeholder="Ex.: 84"></label>
                     <label>Parcelas pagas<input name="parcelas_pagas" id="portParcelasPagas" value="{{ dados.parcelas_pagas or '' }}" type="number" min="0" step="1" placeholder="Ex.: 25"></label>
                     <div class="simulator-recalculate-field">
-                        <label>Taxa atual do contrato (%)<input name="taxa_contrato_atual" id="portTaxaContratoAtual" value="{{ br_percentual(dados.taxa_contrato_atual)|replace('%', '') if dados.taxa_contrato_atual else '' }}" inputmode="decimal" placeholder="Ex.: 1,80"></label>
+                        <label>Taxa atual do contrato (%)<input name="taxa_contrato_atual" id="portTaxaContratoAtual" value="{{ ('%.12f'|format(dados.taxa_contrato_atual)).rstrip('0').rstrip('.').replace('.', ',') if dados.taxa_contrato_atual else '' }}" inputmode="decimal" placeholder="Ex.: 1,80"></label>
                         <label class="simulator-auto-saldo"><input type="checkbox" name="saldo_automatico" id="portSaldoAutomatico" {% if dados.saldo_automatico != '' %}checked{% endif %}><span>Calcular saldo pela taxa informada</span></label>
                         <div class="simulator-recalculate-action">
                             <button class="btn" id="portRecalcularSaldo" type="button"><i class="bi bi-arrow-repeat" aria-hidden="true"></i><span>Recalcular saldo</span></button>
@@ -143,14 +145,20 @@
                 <div class="simulator-section-heading"><div><small>2. Nova operação</small><h3>Condições do refinanciamento</h3></div><span class="simulator-step-chip">Destino: QUALI</span></div>
                 {% set margem_negativa = dados.margem_disponivel_importada and dados.margem_disponivel_importada < 0 %}
                 <div class="form-grid form-grid-four">
-                    <label class="simulator-wide-field simulator-table-field"><span class="simulator-label-with-help">Tabela Quali <span class="simulator-help"><button type="button" class="simulator-help-button" aria-label="Ajuda sobre a tabela Quali"><i class="bi bi-question-circle" aria-hidden="true"></i></button><span class="simulator-help-tooltip" role="tooltip">Selecionar a tabela preenche taxa, prazo, coeficiente e comissão.</span></span></span>
-                        <select name="tabela_port_refin" id="portTabela">
-                            <option value="">Cálculo livre (sem tabela)</option>
-                            {% for codigo, tabela in tabelas_port_refin.items() %}
-                            <option value="{{ codigo }}" data-taxa="{{ tabela.taxa }}" data-prazo="{{ tabela.prazo }}" data-coeficiente="{{ tabela.coeficiente }}" data-fator-liquido="{{ fatores_quali[tabela.taxa] }}" data-fator-liquido-mesmo-dia="{{ fatores_quali_mesmo_dia[tabela.taxa] }}" data-fator-liquido-dois-dias="{{ fatores_quali_dois_dias.get(tabela.taxa, '') }}" data-fator-liquido-newcorban-nov05="{{ fatores_quali_newcorban_nov05.get(codigo, '') }}" data-comissao-percentual="{{ tabela.comissao_percentual if tabela.comissao_percentual is not none else '' }}" data-saldo-minimo="{{ tabela.saldo_minimo or '' }}" data-saldo-maximo="{{ tabela.saldo_maximo if tabela.saldo_maximo is not none else '' }}" data-carencia-dias="{{ tabela.carencia_dias or 0 }}" data-dias-liberacao-newcorban-nov05="{{ tabela.dias_liberacao_20261105 if tabela.dias_liberacao_20261105 is not none else '' }}" data-taxa-maxima-portabilidade="1.85" {% if dados.tabela_port_refin == codigo %}selected{% endif %}>{{ codigo }} - {{ tabela.nome }} · comissão {{ br_percentual(tabela.comissao_percentual) if tabela.comissao_percentual is not none else 'a confirmar' }}</option>
-                            {% endfor %}
-                        </select>
-                    </label>
+                    <div class="simulator-wide-field simulator-table-field simulator-prazo-field">
+                        <label><span class="simulator-label-with-help">Tabela Quali <span class="simulator-help"><button type="button" class="simulator-help-button" aria-label="Ajuda sobre a tabela Quali"><i class="bi bi-question-circle" aria-hidden="true"></i></button><span class="simulator-help-tooltip" role="tooltip">Selecionar a tabela preenche taxa, prazo, coeficiente e comissão.</span></span></span>
+                            <select name="tabela_port_refin" id="portTabela">
+                                <option value="">Cálculo livre (sem tabela)</option>
+                                {% for codigo, tabela in tabelas_port_refin.items() %}
+                                <option value="{{ codigo }}" data-taxa="{{ tabela.taxa }}" data-prazo="{{ tabela.prazo }}" data-carencia-dias="{{ tabela.get('carencia_dias', 0) }}" {% if dados.tabela_port_refin == codigo %}selected{% endif %}>{{ codigo }} - {{ tabela.nome }} · comissão {{ br_percentual(tabela.comissao_percentual) if tabela.comissao_percentual is not none else 'a confirmar' }}</option>
+                                {% endfor %}
+                            </select>
+                        </label>
+                        <button type="button" class="btn" id="portFiltroCarencia" aria-controls="portTabela"
+                                aria-label="Mostrar tabelas com carência de 90 dias" aria-pressed="false" disabled>
+                            <i class="bi bi-arrow-repeat" aria-hidden="true"></i><span>Sem carência</span>
+                        </button>
+                    </div>
                     <label>Novo prazo<input name="novo_prazo" id="portNovoPrazo" value="{{ dados.novo_prazo or 84 }}" type="number" min="1" step="1"></label>
                     <label>Nova parcela<input name="nova_parcela" id="portNovaParcela" class="money-mask" value="{{ br_moeda(dados.nova_parcela) if dados.nova_parcela else '' }}" placeholder="Em branco: usa a atual"></label>
                     <label>Taxa mensal (%)<input name="taxa_nova" id="portTaxaNova" value="{{ br_percentual(dados.taxa_nova)|replace('%', '') if dados.taxa_nova else '' }}" inputmode="decimal" placeholder="Ex.: 1,80"></label>
@@ -169,7 +177,7 @@
                             <label>Liberação do refinanciamento<input type="date" name="data_refinanciamento" id="portDataRefinanciamento" value="{{ dados.data_refinanciamento }}"></label>
                             <label>1º vencimento da portabilidade<input type="date" name="primeiro_vencimento_port" id="portVencimentoPort" value="{{ dados.primeiro_vencimento_port }}"></label>
                             <label>1º vencimento do refinanciamento<input type="date" name="primeiro_vencimento_refin" id="portVencimentoRefin" value="{{ dados.primeiro_vencimento_refin }}"></label>
-                            <p class="simulator-parameter-note simulator-parameter-note-inline"><i class="bi bi-info-circle" aria-hidden="true"></i><span>O cálculo usa os dias reais dos vencimentos, atualiza o saldo até a liberação do refinanciamento e estima o desconto sobre o troco positivo. Se o banco liberar o refinanciamento alguns dias depois da portabilidade, informe essa data para o saldo bater com o do banco. Calibrado com simulações Quali/NewCorban em 30/09/2026. As datas sugeridas e o resultado devem ser conferidos com o banco.</span></p>
+                            <p class="simulator-parameter-note simulator-parameter-note-inline"><i class="bi bi-info-circle" aria-hidden="true"></i><span>O cálculo usa os dias reais dos vencimentos e atualiza o saldo até a liberação do refinanciamento. As datas sugeridas e os descontos automáticos são estimativas. Informe as datas e os descontos do banco quando estiverem disponíveis.</span></p>
                         </div>
                     </details>
                 </div>
@@ -232,13 +240,13 @@
 
 <div class="actions simulator-actions simulator-actions-bottom">
     <button class="btn btn-primary" type="submit" form="simuladorInssForm"><i class="bi bi-calculator" aria-hidden="true"></i><span>Calcular</span></button>
-    <button class="btn" id="portInserirProposta" type="submit" form="simuladorInssForm" formaction="{{ url_for('simulador_inss_criar_proposta') }}" {% if not (resultado and modo == 'port_refin' and resultado.operacao_viavel and resultado.comissao_percentual is not none) %}hidden{% endif %}>
+    <button class="btn" id="portInserirProposta" type="submit" form="simuladorInssForm" formaction="{{ url_for('simulador_inss_criar_proposta') }}" {% if not (resultado and modo == 'port_refin' and resultado.pode_inserir_proposta) %}hidden{% endif %}>
         <i class="bi bi-plus-circle" aria-hidden="true"></i><span>Inserir proposta com esses dados</span>
     </button>
     <button class="btn copy-btn" id="simCopiarResumo" type="button" data-copy="{{ resultado.mensagem if resultado else '' }}" data-copy-target="#simResumoTexto"><i class="bi bi-clipboard" aria-hidden="true"></i><span>Copiar resumo</span></button>
 </div>
 
-<section class="card simulator-card" aria-labelledby="simMargemAumentoTitulo">
+<section class="card simulator-card" data-simulator-panel="novo" {% if modo != 'novo' %}hidden{% endif %} aria-labelledby="simMargemAumentoTitulo">
     <div class="section-title-row">
         <div>
             <h2 id="simMargemAumentoTitulo">Margem de Aumento</h2>
@@ -271,5 +279,5 @@
 
 <script id="inssCoeficientes" type="application/json">{{ {"novo": prazos}|tojson }}</script>
 <script id="portMensagemModeloPadrao" type="application/json">{{ mensagem_modelo_padrao|tojson }}</script>
-<script src="{{ url_for('static', filename='portal_import.js', v='20261103-ciclo-simulacao-2') }}"></script>
+<script src="{{ url_for('static', filename='portal_import.js', v='20261130-previa-port-refin') }}"></script>
 {% endblock %}

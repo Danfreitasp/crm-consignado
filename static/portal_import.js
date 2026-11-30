@@ -36,11 +36,12 @@
         estaAguardando: () => aguardando,
     };
 
-    function setField(name, value, highlighted = []) {
-        if (value === undefined || value === null || String(value).trim() === '') return;
+    function setField(name, value, highlighted = [], limparAusente = false) {
+        const texto = String(value ?? '');
+        if (!limparAusente && !texto.trim()) return;
         const field = document.querySelector(`[name="${name}"]`);
         if (!field) return;
-        field.value = String(value);
+        field.value = texto;
         field.dispatchEvent(new Event('input', { bubbles: true }));
         field.dispatchEvent(new Event('change', { bubbles: true }));
         field.classList.add('portal-import-highlight');
@@ -113,16 +114,18 @@
         setField('especie', importedData.especie, highlighted);
         setField('endereco', importedData.endereco, highlighted);
         setField('dados_bancarios', importedData.dados_bancarios, highlighted);
-        setField('banco_atual', firstBankName(contract.banco), highlighted);
-        setField('numero_contrato', contract.numero, highlighted);
-        setField('data_averbacao', contract.data_averbacao, highlighted);
-        setField('parcela_atual', contract.parcela, highlighted);
         const autoSaldo = document.querySelector('[name="saldo_automatico"]');
-        if (autoSaldo) autoSaldo.checked = true;
-        setField('saldo_quitacao', contract.saldo_devedor, highlighted);
-        setField('prazo_contrato', contract.prazo_total, highlighted);
-        setField('parcelas_pagas', contract.parcelas_pagas, highlighted);
-        setField('taxa_contrato_atual', contract.taxa, highlighted);
+        Object.entries({
+            banco_atual: firstBankName(contract.banco),
+            numero_contrato: contract.numero,
+            data_averbacao: contract.data_averbacao,
+            parcela_atual: contract.parcela,
+            saldo_quitacao: contract.saldo_devedor,
+            prazo_contrato: contract.prazo_total,
+            parcelas_pagas: contract.parcelas_pagas,
+            taxa_contrato_atual: contract.taxa,
+            descontos_banco: '',
+        }).forEach(([name, value]) => setField(name, value, highlighted, true));
         // O banco simula com a data de hoje: o saldo é atualizado até a data da
         // simulação e os vencimentos partem do mês atual.
         const agora = new Date();
@@ -157,10 +160,12 @@
             newInstallment.dispatchEvent(new Event('input', { bubbles: true }));
             newInstallment.dispatchEvent(new Event('change', { bubbles: true }));
         }
+        if (autoSaldo) autoSaldo.checked = Boolean(String(contract.taxa || '').trim());
+        simulatorForm?.dispatchEvent(new Event('crm:contrato-corban-importado'));
         const marginMessage = margin < 0
             ? ` Margem negativa de ${formatMoneyInput(Math.abs(margin))} importada; escolha Sim para deduzi-la ou Não para ignorá-la.`
             : ' Margem positiva ou zerada: não há negativo para deduzir.';
-        atualizarEstado(true, `Contrato ${contract.numero} selecionado.${marginMessage} Escolha a tabela Quali: o saldo será recalculado pela tabela automaticamente, igual ao banco.`);
+        atualizarEstado(true, `Contrato ${contract.numero} selecionado.${marginMessage} Escolha a tabela Quali. O saldo é recalculado quando a taxa atual do contrato estiver disponível.`);
         window.setTimeout(() => highlighted.forEach((field) => field.classList.remove('portal-import-highlight')), 3500);
     }
 

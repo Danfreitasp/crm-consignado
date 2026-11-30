@@ -12,6 +12,7 @@ import threading
 import zipfile
 from collections.abc import Mapping
 from datetime import datetime, date, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, getcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -253,29 +254,86 @@ CONFIG_INSS_NOVO_COEFICIENTES = "simulador_inss_novo_coeficientes"
 
 # Fluxo por dias corridos (base 30). A lista de tabelas foi conferida no
 # NewCorban em 05/11/2026; os fatores líquidos abaixo incluem os retornos do
-# simulador para o contrato de referência dessa data. O catálogo ativo e as
-# comissões seguem a lista QUALIBANKING de 24/11/2026.
+# simulador para o contrato de referência dessa data. As tabelas equivalentes
+# reaproveitam essa calibração. Catálogo e comissões: lista Quali de 30/11/2026.
 INSS_PORT_REFIN_TABELAS = {
-    "633": {"nome": "PORT + REFIN 1,85% 108X MIN 6 MIL", "taxa": 1.85, "prazo": 108, "coeficiente": 0.022851712332, "comissao_percentual": 3.30, "saldo_minimo": 6000, "dias_liberacao_20261105": 0},
-    "634": {"nome": "PORT + REFIN 1,83% 108X MIN 6 MIL", "taxa": 1.83, "prazo": 108, "coeficiente": 0.022676602023, "comissao_percentual": 2.25, "saldo_minimo": 6000, "dias_liberacao_20261105": 0},
-    "635": {"nome": "PORT + REFIN 1,80% 108X MIN 6 MIL", "taxa": 1.80, "prazo": 108, "coeficiente": 0.022415097141, "comissao_percentual": 1.25, "saldo_minimo": 6000, "dias_liberacao_20261105": 0},
-    "636": {"nome": "PORT + REFIN 1,78% 108X MIN 8 MIL", "taxa": 1.78, "prazo": 108, "coeficiente": 0.022241641955, "comissao_percentual": 0.75, "saldo_minimo": 8000, "dias_liberacao_20261105": 0},
-    "639": {"nome": "PORT + REFIN 1,85% 108X MIN 6 MIL CAR 90D", "taxa": 1.85, "prazo": 108, "coeficiente": 0.022851712332, "comissao_percentual": 4.00, "saldo_minimo": 6000, "carencia_dias": 90, "dias_liberacao_20261105": 5},
-    "640": {"nome": "PORT + REFIN 1,83% 108X MIN 6 MIL CAR 90D", "taxa": 1.83, "prazo": 108, "coeficiente": 0.022676602023, "comissao_percentual": 3.50, "saldo_minimo": 6000, "carencia_dias": 90, "dias_liberacao_20261105": 5},
-    "641": {"nome": "PORT + REFIN 1,80% 108X MIN 6 MIL CAR 90D", "taxa": 1.80, "prazo": 108, "coeficiente": 0.022415097141, "comissao_percentual": 2.00, "saldo_minimo": 6000, "carencia_dias": 90, "dias_liberacao_20261105": 5},
-    "642": {"nome": "PORT + REFIN 1,78% 108X MIN 8 MIL CAR 90D", "taxa": 1.78, "prazo": 108, "coeficiente": 0.022241641955, "comissao_percentual": 1.20, "saldo_minimo": 8000, "carencia_dias": 90, "dias_liberacao_20261105": 5},
-    "648": {"nome": "PORT + REFIN 1,75% 108X MIN 8 MIL", "taxa": 1.75, "prazo": 108, "coeficiente": 0.021982144977, "comissao_percentual": 0.25, "saldo_minimo": 8000, "dias_liberacao_20261105": 0},
-    "650": {"nome": "PORT + REFIN 1,75% 108X MIN 8 MIL CAR 90D", "taxa": 1.75, "prazo": 108, "coeficiente": 0.021982144977, "comissao_percentual": 0.25, "saldo_minimo": 8000, "carencia_dias": 90, "dias_liberacao_20261105": 5},
+    "675": {"nome": "PORT + REFIN 1,85% 108X MIN 6 MIL", "taxa": 1.85, "prazo": 108, "coeficiente": 0.022851712332, "comissao_percentual": 4.50, "saldo_minimo": 6000, "dias_liberacao_20261105": 0},
+    "676": {"nome": "PORT + REFIN 1,83% 108X MIN 6 MIL", "taxa": 1.83, "prazo": 108, "coeficiente": 0.022676602023, "comissao_percentual": 3.00, "saldo_minimo": 6000, "dias_liberacao_20261105": 0},
+    "677": {"nome": "PORT + REFIN 1,80% 108X MIN 6 MIL", "taxa": 1.80, "prazo": 108, "coeficiente": 0.022415097141, "comissao_percentual": 2.50, "saldo_minimo": 6000, "dias_liberacao_20261105": 0},
+    "678": {"nome": "PORT + REFIN 1,78% 108X MIN 8 MIL", "taxa": 1.78, "prazo": 108, "coeficiente": 0.022241641955, "comissao_percentual": 1.75, "saldo_minimo": 8000, "dias_liberacao_20261105": 0},
+    "679": {"nome": "PORT + REFIN 1,75% 108X MIN 8 MIL", "taxa": 1.75, "prazo": 108, "coeficiente": 0.021982144977, "comissao_percentual": 1.50, "saldo_minimo": 8000, "dias_liberacao_20261105": 0},
+    "680": {"nome": "PORT + REFIN 1,85% 108X MIN 6 MIL CAR 90D", "taxa": 1.85, "prazo": 108, "coeficiente": 0.022851712332, "comissao_percentual": 5.00, "saldo_minimo": 6000, "carencia_dias": 90, "dias_liberacao_20261105": 5},
+    "681": {"nome": "PORT + REFIN 1,83% 108X MIN 6 MIL CAR 90D", "taxa": 1.83, "prazo": 108, "coeficiente": 0.022676602023, "comissao_percentual": 3.60, "saldo_minimo": 6000, "carencia_dias": 90, "dias_liberacao_20261105": 5},
+    "682": {"nome": "PORT + REFIN 1,80% 108X MIN 6 MIL CAR 90D", "taxa": 1.80, "prazo": 108, "coeficiente": 0.022415097141, "comissao_percentual": 3.00, "saldo_minimo": 6000, "carencia_dias": 90, "dias_liberacao_20261105": 5},
+    "683": {"nome": "PORT + REFIN 1,78% 108X MIN 8 MIL CAR 90D", "taxa": 1.78, "prazo": 108, "coeficiente": 0.022241641955, "comissao_percentual": 2.25, "saldo_minimo": 8000, "carencia_dias": 90, "dias_liberacao_20261105": 5},
+    "684": {"nome": "PORT + REFIN 1,75% 108X MIN 8 MIL CAR 90D", "taxa": 1.75, "prazo": 108, "coeficiente": 0.021982144977, "comissao_percentual": 2.00, "saldo_minimo": 8000, "carencia_dias": 90, "dias_liberacao_20261105": 5},
+    "686": {"nome": "PORT + REFIN 1,72% 108X MIN 8 MIL", "taxa": 1.72, "prazo": 108, "coeficiente": 0.021263513600, "comissao_percentual": 1.00, "saldo_minimo": 8000, "dias_liberacao_20261105": 0},
+    "687": {"nome": "PORT + REFIN 1,70% 108X MIN 8 MIL", "taxa": 1.70, "prazo": 108, "coeficiente": 0.020284789914, "comissao_percentual": 1.00, "saldo_minimo": 8000},
+    "688": {"nome": "PORT + REFIN 1,68% 108X MIN 8 MIL", "taxa": 1.68, "prazo": 108, "coeficiente": 0.020129646181, "comissao_percentual": 0.80, "saldo_minimo": 8000},
+    "689": {"nome": "PORT + REFIN 1,66% 108X MIN 8 MIL", "taxa": 1.66, "prazo": 108, "coeficiente": 0.019975015254, "comissao_percentual": 0.50, "saldo_minimo": 8000},
+    "690": {"nome": "PORT + REFIN 1,85% 108X SALDO DE 2 MIL A 5.999,99", "taxa": 1.85, "prazo": 108, "coeficiente": 0.022851712332, "comissao_percentual": 3.50, "saldo_minimo": 2000, "saldo_maximo": 5999.99, "dias_liberacao_20261105": 0},
+    "691": {"nome": "PORT + REFIN 1,83% 108X SALDO DE 2 MIL A 5.999,99", "taxa": 1.83, "prazo": 108, "coeficiente": 0.022676602023, "comissao_percentual": 3.00, "saldo_minimo": 2000, "saldo_maximo": 5999.99, "dias_liberacao_20261105": 0},
+    "692": {"nome": "PORT + REFIN 1,80% 108X SALDO DE 2 MIL A 5.999,99", "taxa": 1.80, "prazo": 108, "coeficiente": 0.022415097141, "comissao_percentual": 2.00, "saldo_minimo": 2000, "saldo_maximo": 5999.99, "dias_liberacao_20261105": 0},
+    "693": {"nome": "PORT + REFIN 1,72% 108X MIN 8 MIL CAR 90D", "taxa": 1.72, "prazo": 108, "coeficiente": 0.021263513600, "comissao_percentual": 1.50, "saldo_minimo": 8000, "carencia_dias": 90, "dias_liberacao_20261105": 5},
+    "694": {"nome": "PORT + REFIN 1,70% 108X MIN 8 MIL CAR 90D", "taxa": 1.70, "prazo": 108, "coeficiente": 0.020284789914, "comissao_percentual": 1.50, "saldo_minimo": 8000, "carencia_dias": 90},
+    "695": {"nome": "PORT + REFIN 1,68% 108X MIN 8 MIL CAR 90D", "taxa": 1.68, "prazo": 108, "coeficiente": 0.020129646181, "comissao_percentual": 1.30, "saldo_minimo": 8000, "carencia_dias": 90},
+    "696": {"nome": "PORT + REFIN 1,66% 108X MIN 8 MIL CAR 90D", "taxa": 1.66, "prazo": 108, "coeficiente": 0.019975015254, "comissao_percentual": 1.00, "saldo_minimo": 8000, "carencia_dias": 90},
+    "697": {"nome": "PORT + REFIN 1,85% 108X SALDO DE 2 MIL A 5.999,99 CAR 90D", "taxa": 1.85, "prazo": 108, "coeficiente": 0.022851712332, "comissao_percentual": 4.00, "saldo_minimo": 2000, "saldo_maximo": 5999.99, "carencia_dias": 90},
+    "698": {"nome": "PORT + REFIN 1,83% 108X SALDO DE 2 MIL A 5.999,99 CAR 90D", "taxa": 1.83, "prazo": 108, "coeficiente": 0.022676602023, "comissao_percentual": 3.50, "saldo_minimo": 2000, "saldo_maximo": 5999.99, "carencia_dias": 90},
+    "699": {"nome": "PORT + REFIN 1,80% 108X SALDO DE 2 MIL A 5.999,99 CAR 90D", "taxa": 1.80, "prazo": 108, "coeficiente": 0.022415097141, "comissao_percentual": 2.50, "saldo_minimo": 2000, "saldo_maximo": 5999.99, "carencia_dias": 90},
 }
 
+# O catálogo de 30/11 foi reativado após a conferência de troco com o
+# calendário estimado e a validação dentro da tolerância aceita.
+INSS_PORT_REFIN_TABELAS_ATIVAS = INSS_PORT_REFIN_TABELAS.copy()
+INSS_PORT_REFIN_ERRO_TABELA_INDISPONIVEL = (
+    "A tabela Quali informada não está disponível. Selecione uma tabela ativa."
+)
+
 INSS_PORT_REFIN_FATORES_NEW_CORBAN_20261105 = {
-    "633": 0.966361080348, "634": 0.966366809341, "635": 0.966378912610, "636": 0.966383834222,
-    "639": 0.966270075791, "640": 0.966270540989, "641": 0.966268473655, "642": 0.966269045952,
-    "648": 0.966394564474, "650": 0.966268719261,
+    "675": 0.966361080348,
+    "676": 0.966366809341,
+    "677": 0.96637891261,
+    "678": 0.966383834222,
+    "679": 0.966394564474,
+    "680": 0.966270075791,
+    "681": 0.966270540989,
+    "682": 0.966268473655,
+    "683": 0.966269045952,
+    "684": 0.966268719261,
+    "686": 0.966404378949,
+    "690": 0.966361080348,
+    "691": 0.966366809341,
+    "692": 0.96637891261,
+    "693": 0.96627038108,
+}
+# Calendário inferido dos resultados do NewCorban de 30/11. As datas são
+# específicas da referência. Os fatores conferidos individualmente só se
+# aplicam quando coincidem a liberação e os dois vencimentos.
+INSS_PORT_REFIN_REFERENCIA_20261130 = {
+    "data_simulacao": "2026-11-30",
+    "primeiro_vencimento_port": "2027-01-25",
+    "sem_carencia": {
+        "data_refinanciamento": "2026-12-03",
+        "primeiro_vencimento_refin": "2027-02-25",
+    },
+    "com_carencia": {
+        "data_refinanciamento": "2026-12-05",
+        "primeiro_vencimento_refin": "2027-05-25",
+    },
+    "tabelas_com_carencia_liberadas_em_03": {"680", "681", "682", "683", "697", "698", "699"},
+    "fatores": {
+        "677": 0.9662671716,
+        "687": 0.9662809536, "688": 0.9662809268, "689": 0.9662857812,
+        "694": 0.9662725595, "695": 0.9662690233, "696": 0.9662706957,
+    },
 }
 INSS_PORT_REFIN_TAXA_MAXIMA_PORTABILIDADE = 1.85
 
+# Nas três taxas abaixo de 1,72%, a estimativa usa os fatores de 1,72%,
+# a taxa calibrada mais próxima em cada fluxo.
 INSS_PORT_REFIN_FATORES_LIQUIDOS = {
+    1.66: 0.966278088217, 1.68: 0.966278088217, 1.70: 0.966278088217, 1.72: 0.966278088217,
     1.75: 0.966274070934, 1.78: 0.966271588373,
     1.80: 0.966271967086, 1.83: 0.966272403285, 1.85: 0.966269546968,
 }
@@ -285,6 +343,7 @@ INSS_PORT_REFIN_FATORES_LIQUIDOS = {
 # simulação e o refinanciamento no mês seguinte, como na Quali.
 # Preserva as datas informadas quando as liberações são diferentes.
 INSS_PORT_REFIN_FATORES_MESMO_DIA = {
+    1.66: 0.966400553352, 1.68: 0.966400553352, 1.70: 0.966400553352, 1.72: 0.966400553352,
     1.75: 0.966390491308, 1.78: 0.966380568887,
     1.80: 0.966374862058, 1.83: 0.966365077533, 1.85: 0.966357868147,
 }
@@ -293,6 +352,7 @@ INSS_PORT_REFIN_FATORES_MESMO_DIA = {
 # 03/11/2026, com liberação dois dias depois. Os valores reproduzem os trocos
 # confirmados na comparação do banco para cada taxa.
 INSS_PORT_REFIN_FATORES_DOIS_DIAS = {
+    1.66: 0.966423209576, 1.68: 0.966423209576, 1.70: 0.966423209576, 1.72: 0.966423209576,
     1.75: 0.966410899265, 1.78: 0.966405093005,
     1.80: 0.966391596888, 1.83: 0.966380932140, 1.85: 0.966372730248,
 }
@@ -3881,17 +3941,21 @@ def dados_simulador_inss() -> dict[str, Any]:
         "parcela_atual": parse_moeda(request.form.get("parcela_atual")),
         "saldo_quitacao": parse_moeda(request.form.get("saldo_quitacao")),
         "saldo_automatico": limpar_texto(request.form.get("saldo_automatico")),
+        "datas_port_refin_informadas": request.form.get("datas_port_refin_informadas", ",".join(
+            campo for campo in ("data_refinanciamento", "primeiro_vencimento_port", "primeiro_vencimento_refin")
+            if request.form.get(campo)
+        )),
         "descontos_banco": parse_moeda(request.form.get("descontos_banco")) if limpar_texto(request.form.get("descontos_banco")) else None,
         **{campo: limpar_texto(request.form.get(campo)) for campo in (
             "data_simulacao", "data_refinanciamento", "primeiro_vencimento_port", "primeiro_vencimento_refin",
         )},
-        "prazo_contrato": max(0, int(parse_moeda(request.form.get("prazo_contrato")))),
-        "parcelas_pagas": max(0, int(parse_moeda(request.form.get("parcelas_pagas")))),
-        "dia_pagamento_beneficio": max(0, min(31, int(parse_moeda(request.form.get("dia_pagamento_beneficio"))))),
+        "prazo_contrato": max(0, int(decimal_simulador(parse_moeda(request.form.get("prazo_contrato"))))),
+        "parcelas_pagas": max(0, int(decimal_simulador(parse_moeda(request.form.get("parcelas_pagas"))))),
+        "dia_pagamento_beneficio": max(0, min(31, int(decimal_simulador(parse_moeda(request.form.get("dia_pagamento_beneficio")))))),
         "taxa_contrato_atual": parse_percentual(request.form.get("taxa_contrato_atual")),
         "banco_destino": "QUALI" if modo_simulacao == "port_refin" else limpar_texto(request.form.get("banco_destino")),
         "tabela_port_refin": limpar_texto(request.form.get("tabela_port_refin")),
-        "novo_prazo": max(0, int(parse_moeda(request.form.get("novo_prazo")))),
+        "novo_prazo": max(0, int(decimal_simulador(parse_moeda(request.form.get("novo_prazo"))))),
         "nova_parcela": parse_moeda(request.form.get("nova_parcela")),
         "taxa_nova": parse_percentual(request.form.get("taxa_nova")),
         "coeficiente_port_refin": parse_percentual(request.form.get("coeficiente_port_refin")),
@@ -3993,6 +4057,11 @@ def datas_simulador_quali(referencia: date | None = None, dia_vencimento: int | 
     }
 
 
+def dias_fluxo_cabe_no_calendario(primeiro: date, prazo: int) -> bool:
+    meses_restantes = (date.max.year - primeiro.year) * 12 + 13 - primeiro.month
+    return prazo <= meses_restantes
+
+
 def dias_fluxo_quali(primeiro: date, referencia: date, prazo: int) -> list[int]:
     meses = primeiro.year * 12 + primeiro.month - 1
     return [
@@ -4003,7 +4072,8 @@ def dias_fluxo_quali(primeiro: date, referencia: date, prazo: int) -> list[int]:
 
 
 def coeficiente_fluxo_quali(taxa: float, dias: list[int]) -> float:
-    return 1 / sum((1 + taxa) ** (-dia / 30) for dia in dias)
+    valor_presente_unitario = sum((1 + taxa) ** (-dia / 30) for dia in dias)
+    return 1 / valor_presente_unitario if valor_presente_unitario > 0 else 0.0
 
 
 def taxa_fluxo_quali(parcela: float, saldo: float, dias: list[int]) -> float:
@@ -4012,7 +4082,8 @@ def taxa_fluxo_quali(parcela: float, saldo: float, dias: list[int]) -> float:
     inferior, superior = 0.0, 1.0
     for _ in range(80):
         taxa = (inferior + superior) / 2
-        valor_presente = parcela / coeficiente_fluxo_quali(taxa, dias)
+        coeficiente = coeficiente_fluxo_quali(taxa, dias)
+        valor_presente = parcela / coeficiente if coeficiente > 0 else 0.0
         if valor_presente > saldo:
             inferior = taxa
         else:
@@ -4042,83 +4113,121 @@ def parcelas_restantes_pelo_saldo(parcela: float, saldo: float, taxa_percentual:
     return restantes if 1 <= restantes <= prazo_total else None
 
 
+def decimal_simulador(valor: Any) -> Decimal:
+    try:
+        numero = Decimal(str(valor or 0))
+    except (InvalidOperation, ValueError):
+        return Decimal(0)
+    if not numero.is_finite() or numero.adjusted() >= getcontext().prec - 2:
+        return Decimal(0)
+    return numero
+
+
+def centavos_simulador(valor: Decimal) -> Decimal:
+    return decimal_simulador(valor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
 def calcular_simulador_port_refin(dados: dict[str, Any]) -> dict[str, Any]:
-    parcela_atual = float(dados.get("parcela_atual") or 0)
-    margem_importada = float(dados.get("margem_disponivel_importada") or 0)
+    parcela_atual = centavos_simulador(decimal_simulador(dados.get("parcela_atual")))
+    margem_importada = centavos_simulador(decimal_simulador(dados.get("margem_disponivel_importada")))
     deduzir_negativo = dados.get("deduzir_negativo") == "sim"
-    valor_negativo_deduzido = abs(min(0.0, margem_importada)) if deduzir_negativo else 0.0
+    valor_negativo_deduzido = abs(min(Decimal(0), margem_importada)) if deduzir_negativo else Decimal(0)
     if valor_negativo_deduzido:
-        nova_parcela = max(0.0, parcela_atual - valor_negativo_deduzido)
+        nova_parcela = max(Decimal(0), parcela_atual - valor_negativo_deduzido)
     else:
-        nova_parcela = float(dados.get("nova_parcela") or 0) or parcela_atual
-    saldo_quitacao = float(dados.get("saldo_quitacao") or 0)
+        nova_parcela = centavos_simulador(decimal_simulador(dados.get("nova_parcela"))) or parcela_atual
+    saldo_quitacao = centavos_simulador(decimal_simulador(dados.get("saldo_quitacao")))
     descontos_informados = dados.get("descontos_banco") is not None
-    descontos_banco = float(dados.get("descontos_banco") or 0)
-    novo_prazo = int(dados.get("novo_prazo") or 0)
-    taxa_nova = float(dados.get("taxa_nova") or 0)
-    coeficiente_informado = float(dados.get("coeficiente_port_refin") or 0)
+    descontos_banco = centavos_simulador(decimal_simulador(dados.get("descontos_banco")))
+    novo_prazo = int(decimal_simulador(dados.get("novo_prazo")))
+    taxa_nova = float(decimal_simulador(dados.get("taxa_nova")))
+    coeficiente_informado = float(decimal_simulador(dados.get("coeficiente_port_refin")))
     tabela_codigo = limpar_texto(dados.get("tabela_port_refin"))
-    tabela = INSS_PORT_REFIN_TABELAS.get(tabela_codigo)
-    taxa_contrato_atual = float(dados.get("taxa_contrato_atual") or 0)
+    tabela = INSS_PORT_REFIN_TABELAS_ATIVAS.get(tabela_codigo)
+    taxa_contrato_atual = decimal_simulador(dados.get("taxa_contrato_atual"))
     fator_saldo = 1.0
     if tabela:
         novo_prazo = int(tabela["prazo"])
         taxa_nova = float(tabela["taxa"])
-        coeficiente_informado = float(tabela["coeficiente"])
+        coeficiente_informado = 0.0
         dados["novo_prazo"] = novo_prazo
         dados["taxa_nova"] = taxa_nova
         dados["coeficiente_port_refin"] = coeficiente_informado
 
-    parcelas_abertas = max(0, int(dados.get("prazo_contrato") or 0) - int(dados.get("parcelas_pagas") or 0))
-    saldo_corban = round(saldo_quitacao, 2)
+    parcelas_abertas = max(0, int(decimal_simulador(dados.get("prazo_contrato"))) - int(decimal_simulador(dados.get("parcelas_pagas"))))
+    saldo_corban = saldo_quitacao
     saldo_automatico = str(dados.get("saldo_automatico") or "").strip().lower() in {"1", "true", "sim", "on"}
-    saldo_calculado_tabela = 0.0
-    taxa_para_saldo = taxa_contrato_atual or taxa_nova
-    if tabela and saldo_automatico and parcela_atual > 0 and parcelas_abertas > 0 and taxa_para_saldo > 0:
-        # O banco recalcula o saldo para quitação pela parcela atual, pelas
-        # parcelas restantes e pela taxa informada para o contrato. Essa taxa
-        # não muda quando se alterna entre tabelas de refinanciamento.
-        taxa_decimal = taxa_para_saldo / 100
-        saldo_calculado_tabela = round(
-            parcela_atual * (1 - (1 + taxa_decimal) ** (-parcelas_abertas)) / taxa_decimal, 2)
+    saldo_calculado_tabela = Decimal(0)
+    if saldo_automatico and parcela_atual > 0 and parcelas_abertas > 0 and taxa_contrato_atual > 0:
+        taxa_decimal = taxa_contrato_atual / 100
+        saldo_calculado_tabela = centavos_simulador(
+            parcela_atual * (1 - (1 + taxa_decimal) ** (-parcelas_abertas)) / taxa_decimal
+        )
         saldo_quitacao = saldo_calculado_tabela
-        dados["saldo_quitacao"] = saldo_quitacao
+        dados["saldo_quitacao"] = float(saldo_quitacao)
 
     erros = []
     avisos = []
+    if saldo_automatico and taxa_contrato_atual <= 0 and (parcela_atual > 0 or saldo_corban > 0):
+        avisos.append("O saldo informado foi mantido. Informe a taxa atual do contrato para recalculá-lo.")
     if tabela_codigo and not tabela:
-        erros.append("A tabela Quali informada não está disponível. Selecione outra tabela ou use o cálculo livre.")
+        erros.append(INSS_PORT_REFIN_ERRO_TABELA_INDISPONIVEL)
     if parcela_atual <= 0:
         erros.append("Informe a parcela atual do contrato.")
     if saldo_quitacao <= 0:
         erros.append("Informe o saldo para quitação.")
+    total_parcelas_abertas = parcela_atual * parcelas_abertas
+    saldo_excede_total = bool(tabela and parcela_atual > 0 and parcelas_abertas > 0
+                              and saldo_quitacao > total_parcelas_abertas)
+    if saldo_excede_total:
+        erros.append("O saldo para quitação não pode exceder a soma das parcelas restantes.")
     if novo_prazo <= 0:
         erros.append("Informe o novo prazo.")
     if descontos_banco < 0:
         erros.append("Os descontos do banco não podem ser negativos.")
     if tabela and saldo_quitacao > 0:
-        saldo_minimo = float(tabela.get("saldo_minimo") or 0)
+        saldo_minimo = decimal_simulador(tabela.get("saldo_minimo"))
         saldo_maximo = tabela.get("saldo_maximo")
         if saldo_minimo and saldo_quitacao < saldo_minimo:
             erros.append(f"O saldo devedor mínimo desta tabela é de {br_moeda(saldo_minimo)}.")
-        if saldo_maximo is not None and saldo_quitacao > float(saldo_maximo):
+        if saldo_maximo is not None and saldo_quitacao > decimal_simulador(saldo_maximo):
             erros.append(f"Valor máximo do saldo devedor é de {br_moeda(float(saldo_maximo))}.")
 
     try:
         dia_beneficio = int(dados.get("dia_pagamento_beneficio") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         dia_beneficio = 0
     taxa_portabilidade = 0.0
     datas = {}
     try:
         referencia = date.fromisoformat(dados.get("data_simulacao") or date.today().isoformat())
-    except ValueError:
+    except (TypeError, ValueError):
         referencia = date.today()
-    defaults = datas_simulador_quali(referencia, dia_beneficio)
     carencia_dias = int(tabela.get("carencia_dias") or 0) if tabela else 0
-    if carencia_dias and not dados.get("primeiro_vencimento_refin"):
-        primeiro_padrao = date.fromisoformat(defaults["primeiro_vencimento_refin"])
-        defaults["primeiro_vencimento_refin"] = (primeiro_padrao + timedelta(days=carencia_dias)).isoformat()
+    try:
+        defaults = datas_simulador_quali(referencia, dia_beneficio)
+        primeiro_padrao = date.fromisoformat(defaults["primeiro_vencimento_refin"]) + timedelta(days=carencia_dias)
+        defaults["primeiro_vencimento_refin"] = primeiro_padrao.isoformat()
+    except (OverflowError, ValueError):
+        defaults = {
+            "data_simulacao": referencia.isoformat(), "data_refinanciamento": "",
+            "primeiro_vencimento_port": "", "primeiro_vencimento_refin": "",
+        }
+        primeiro_padrao = None
+        erros.append("A data da simulação está fora do intervalo válido.")
+    referencia_newcorban = INSS_PORT_REFIN_REFERENCIA_20261130
+    fator_referencia = referencia_newcorban["fatores"].get(tabela_codigo) if tabela else None
+    datas_referencia = {}
+    if tabela and referencia.isoformat() == referencia_newcorban["data_simulacao"]:
+        datas_referencia = {
+            "primeiro_vencimento_port": referencia_newcorban["primeiro_vencimento_port"],
+            **referencia_newcorban["com_carencia" if carencia_dias else "sem_carencia"],
+        }
+        if tabela_codigo in referencia_newcorban["tabelas_com_carencia_liberadas_em_03"]:
+            datas_referencia["data_refinanciamento"] = referencia_newcorban["sem_carencia"]["data_refinanciamento"]
+        dia_referencia = date.fromisoformat(datas_referencia["primeiro_vencimento_port"]).day
+        if dia_beneficio in (0, dia_referencia):
+            defaults.update(datas_referencia)
     dias_liberacao_benchmark = tabela.get("dias_liberacao_20261105") if tabela else None
     if (referencia == date(2026, 11, 5) and dias_liberacao_benchmark is not None
             and not dados.get("data_refinanciamento")):
@@ -4129,8 +4238,8 @@ def calcular_simulador_port_refin(dados: dict[str, Any]) -> dict[str, Any]:
         dados[campo] = dados.get(campo) or padrao
         try:
             datas[campo] = date.fromisoformat(dados[campo])
-        except ValueError:
-            if tabela:
+        except (TypeError, ValueError):
+            if tabela and "Revise as datas dos vencimentos da simulação." not in erros:
                 erros.append("Revise as datas dos vencimentos da simulação.")
     fluxo_valido = len(datas) == 4
     if tabela and fluxo_valido and (datas["primeiro_vencimento_port"] <= datas["data_simulacao"]
@@ -4140,6 +4249,12 @@ def calcular_simulador_port_refin(dados: dict[str, Any]) -> dict[str, Any]:
         fluxo_valido = False
     if tabela and parcelas_abertas <= 0:
         erros.append("Informe prazo original e parcelas pagas para calcular as parcelas restantes.")
+    if tabela and fluxo_valido:
+        fim_port = dias_fluxo_cabe_no_calendario(datas["primeiro_vencimento_port"], parcelas_abertas)
+        fim_refin = dias_fluxo_cabe_no_calendario(datas["primeiro_vencimento_refin"], novo_prazo)
+        if not (fim_port and fim_refin):
+            erros.append("O prazo ultrapassa o intervalo válido dos vencimentos.")
+            fluxo_valido = False
 
     origem_coeficiente = f"Tabela Quali {tabela_codigo}" if tabela else "Coeficiente informado"
     coeficiente = coeficiente_informado
@@ -4147,35 +4262,52 @@ def calcular_simulador_port_refin(dados: dict[str, Any]) -> dict[str, Any]:
         coeficiente = coeficiente_fluxo_quali(taxa_nova / 100, dias_fluxo_quali(
             datas["primeiro_vencimento_refin"], datas["data_refinanciamento"], novo_prazo))
         dados["coeficiente_port_refin"] = coeficiente
-    if coeficiente <= 0 and taxa_nova > 0 and novo_prazo > 0:
+    if not tabela and not tabela_codigo and coeficiente <= 0 and taxa_nova > 0 and novo_prazo > 0:
         taxa_decimal = taxa_nova / 100
-        coeficiente = taxa_decimal / (1 - (1 + taxa_decimal) ** (-novo_prazo))
+        fator_anuidade = -math.expm1(-novo_prazo * math.log1p(taxa_decimal))
+        coeficiente = taxa_decimal / fator_anuidade if fator_anuidade > 0 else 0.0
         origem_coeficiente = "Calculado pela taxa mensal"
-    if coeficiente <= 0:
+    if tabela and fluxo_valido and coeficiente <= 0:
+        erros.append("Não foi possível calcular o coeficiente nos vencimentos informados.")
+    elif coeficiente <= 0 and not tabela and not tabela_codigo:
         erros.append("Informe o coeficiente do banco ou a nova taxa mensal.")
     elif coeficiente > 1:
         erros.append("O coeficiente precisa ser menor ou igual a 1.")
 
-    valor_contrato = round(nova_parcela / coeficiente, 2) if 0 < coeficiente <= 1 else 0.0
-    saldo_considerado = round(saldo_quitacao, 2)
-    if tabela and fluxo_valido and parcelas_abertas > 0 and parcela_atual > 0 and saldo_quitacao > 0:
-        taxa_portabilidade = taxa_fluxo_quali(parcela_atual, saldo_quitacao, dias_fluxo_quali(
+    pode_calcular = (fluxo_valido if tabela else not tabela_codigo) and 0 < coeficiente <= 1
+    if saldo_excede_total:
+        # No mesmo dia, a prévia dispensa capitalização do saldo. A ausência
+        # de taxa válida ainda bloqueia o aproveitamento da operação.
+        pode_calcular = (pode_calcular and
+                         datas["data_refinanciamento"] == datas["data_simulacao"])
+    valor_contrato = (
+        centavos_simulador(nova_parcela / decimal_simulador(coeficiente))
+        if pode_calcular else Decimal(0)
+    )
+    if pode_calcular and nova_parcela > 0 and valor_contrato <= 0:
+        erros.append("O valor do contrato está fora do intervalo de cálculo.")
+    saldo_considerado = saldo_quitacao
+    if tabela and fluxo_valido and 0 < saldo_quitacao < total_parcelas_abertas:
+        taxa_portabilidade = taxa_fluxo_quali(float(parcela_atual), float(saldo_quitacao), dias_fluxo_quali(
             datas["primeiro_vencimento_port"], datas["data_simulacao"], parcelas_abertas))
         if taxa_portabilidade * 100 > INSS_PORT_REFIN_TAXA_MAXIMA_PORTABILIDADE + 1e-6:
-            # O New Corban exibe a limitação, mas continua devolvendo os valores
-            # da simulação; por isso ela é um aviso e não bloqueia a proposta.
+            # O NewCorban retorna os valores, mas impede a seleção da oferta.
             avisos.append(
                 f"Taxa máxima da portabilidade é de {INSS_PORT_REFIN_TAXA_MAXIMA_PORTABILIDADE:.3f}%."
             )
         dias_entre_operacoes = (datas["data_refinanciamento"] - datas["data_simulacao"]).days
-        saldo_considerado = round(saldo_quitacao * (1 + taxa_portabilidade) ** (dias_entre_operacoes / 30), 2)
-    troco_bruto = round(valor_contrato - saldo_considerado, 2)
+        saldo_considerado = centavos_simulador(
+            saldo_quitacao * decimal_simulador((1 + taxa_portabilidade) ** (dias_entre_operacoes / 30))
+        )
+    troco_bruto = valor_contrato - saldo_considerado
     fator_liquido = INSS_PORT_REFIN_FATORES_LIQUIDOS.get(taxa_nova, 1.0) if tabela else 1.0
-    vencimento_refin_padrao = date.fromisoformat(
-        datas_simulador_quali(referencia, dia_beneficio)["primeiro_vencimento_refin"]
-    ) + timedelta(days=carencia_dias)
+    vencimento_refin_padrao = primeiro_padrao
     fator_benchmark = INSS_PORT_REFIN_FATORES_NEW_CORBAN_20261105.get(tabela_codigo) if tabela else None
-    if (tabela and fluxo_valido and fator_benchmark is not None and dias_liberacao_benchmark is not None
+    if fator_referencia is not None and fluxo_valido and datas_referencia and all(
+        datas[campo].isoformat() == valor for campo, valor in datas_referencia.items()
+    ):
+        fator_liquido = fator_referencia
+    elif (tabela and fluxo_valido and fator_benchmark is not None and dias_liberacao_benchmark is not None
             and datas["data_simulacao"] == date(2026, 11, 5)
             and datas["data_refinanciamento"] == date(2026, 11, 5) + timedelta(days=int(dias_liberacao_benchmark))
             and datas["primeiro_vencimento_refin"] == vencimento_refin_padrao):
@@ -4184,18 +4316,21 @@ def calcular_simulador_port_refin(dados: dict[str, Any]) -> dict[str, Any]:
         fator_liquido = INSS_PORT_REFIN_FATORES_MESMO_DIA.get(taxa_nova, fator_liquido)
     elif tabela and fluxo_valido and (datas["data_refinanciamento"] - datas["data_simulacao"]).days == 2:
         fator_liquido = INSS_PORT_REFIN_FATORES_DOIS_DIAS.get(taxa_nova, fator_liquido)
-    troco = round(troco_bruto * fator_liquido, 2) if troco_bruto > 0 else troco_bruto
-    descontos_estimados = round(saldo_considerado - saldo_quitacao + troco_bruto - troco, 2)
-    if descontos_informados:
-        troco = round(valor_contrato - round(saldo_quitacao, 2) - round(descontos_banco, 2), 2)
-    else:
-        descontos_banco = descontos_estimados
+    troco_automatico = (
+        centavos_simulador(troco_bruto * decimal_simulador(fator_liquido)) if troco_bruto > 0 else troco_bruto
+    )
+    descontos_estimados = valor_contrato - saldo_quitacao - troco_automatico
+    if not descontos_informados:
+        descontos_banco = descontos_estimados if pode_calcular else Decimal(0)
+    troco = valor_contrato - saldo_quitacao - descontos_banco if pode_calcular else Decimal(0)
     percentual_tabela = tabela.get("comissao_percentual") if tabela else 0.0
-    comissao_percentual = float(percentual_tabela) if percentual_tabela is not None else None
+    comissao_percentual = decimal_simulador(percentual_tabela) if percentual_tabela is not None else None
     comissao_portabilidade = saldo_quitacao * comissao_percentual / 100 if comissao_percentual is not None else None
-    comissao_refinanciamento = max(0.0, troco) * comissao_percentual / 100 if comissao_percentual is not None else None
+    comissao_refinanciamento = max(Decimal(0), troco) * comissao_percentual / 100 if comissao_percentual is not None else None
     comissao_total = comissao_portabilidade + comissao_refinanciamento if comissao_percentual is not None else None
-    operacao_viavel = not erros and troco >= 0
+    if not pode_calcular and comissao_percentual is not None:
+        comissao_portabilidade = comissao_refinanciamento = comissao_total = Decimal(0)
+    operacao_viavel = bool(pode_calcular and not erros and troco >= 0)
 
     resultado = {
         "produto": "Portabilidade com Refinanciamento",
@@ -4204,30 +4339,34 @@ def calcular_simulador_port_refin(dados: dict[str, Any]) -> dict[str, Any]:
         "tabela_nome": tabela["nome"] if tabela else "",
         "coeficiente": round(coeficiente, 8),
         "origem_coeficiente": origem_coeficiente,
-        "valor_contrato": round(valor_contrato, 2),
-        "saldo_quitacao": round(saldo_quitacao, 2),
-        "saldo_corban": saldo_corban,
-        "saldo_automatico": bool(tabela) and saldo_automatico,
-        "saldo_calculado_tabela": round(saldo_calculado_tabela, 2),
-        "saldo_considerado": round(saldo_considerado, 2),
+        "valor_contrato": float(valor_contrato),
+        "saldo_quitacao": float(saldo_quitacao),
+        "saldo_corban": float(saldo_corban),
+        "saldo_automatico": saldo_automatico and saldo_calculado_tabela > 0,
+        "saldo_calculado_tabela": float(saldo_calculado_tabela),
+        "saldo_considerado": float(saldo_considerado),
         "fator_saldo": fator_saldo,
-        "descontos_banco": round(descontos_banco, 2),
+        "descontos_banco": float(descontos_banco),
         "descontos_informados": descontos_informados,
-        "taxa_portabilidade": taxa_portabilidade * 100,
+        "taxa_portabilidade": None if saldo_excede_total else taxa_portabilidade * 100,
         "fator_liquido": fator_liquido,
-        "troco": round(troco, 2),
-        "comissao_percentual": comissao_percentual,
-        "comissao_portabilidade": round(comissao_portabilidade, 2) if comissao_portabilidade is not None else None,
-        "comissao_refinanciamento": round(comissao_refinanciamento, 2) if comissao_refinanciamento is not None else None,
-        "comissao_total": round(comissao_total, 2) if comissao_total is not None else None,
-        "parcela_atual": round(parcela_atual, 2),
-        "nova_parcela": round(nova_parcela, 2),
-        "margem_disponivel_importada": round(margem_importada, 2),
-        "valor_negativo_deduzido": round(valor_negativo_deduzido, 2),
+        "troco": float(troco),
+        "comissao_percentual": float(comissao_percentual) if comissao_percentual is not None else None,
+        "comissao_portabilidade": float(centavos_simulador(comissao_portabilidade)) if comissao_portabilidade is not None else None,
+        "comissao_refinanciamento": float(centavos_simulador(comissao_refinanciamento)) if comissao_refinanciamento is not None else None,
+        "comissao_total": float(centavos_simulador(comissao_total)) if comissao_total is not None else None,
+        "parcela_atual": float(parcela_atual),
+        "nova_parcela": float(nova_parcela),
+        "margem_disponivel_importada": float(margem_importada),
+        "valor_negativo_deduzido": float(valor_negativo_deduzido),
         "deduziu_negativo": bool(valor_negativo_deduzido),
         "novo_prazo": novo_prazo,
         "parcelas_abertas": parcelas_abertas,
         "operacao_viavel": operacao_viavel,
+        "pode_inserir_proposta": (
+            operacao_viavel and comissao_percentual is not None
+            and taxa_portabilidade * 100 <= INSS_PORT_REFIN_TAXA_MAXIMA_PORTABILIDADE + 1e-6
+        ),
         "erros": erros,
         "avisos": avisos,
     }
@@ -4655,6 +4794,25 @@ def baixar_extensao_corban():
     return resposta
 
 
+@app.post("/api/simulador-inss/previa-port-refin")
+def api_previa_port_refin():
+    dados = dados_simulador_inss()
+    resultado = calcular_simulador_port_refin(dados)
+    if INSS_PORT_REFIN_ERRO_TABELA_INDISPONIVEL in resultado["erros"]:
+        return jsonify(erro=INSS_PORT_REFIN_ERRO_TABELA_INDISPONIVEL), 422
+    datas = {campo: dados[campo] for campo in (
+        "data_simulacao", "data_refinanciamento", "primeiro_vencimento_port", "primeiro_vencimento_refin",
+    )}
+    resultado.pop("mensagem", None)
+    resposta = jsonify(
+        resultado=resultado, datas=datas,
+        taxa_nova=float(decimal_simulador(dados["taxa_nova"])),
+        coeficiente_port_refin=float(decimal_simulador(dados["coeficiente_port_refin"])),
+    )
+    resposta.headers["Cache-Control"] = "no-store"
+    return resposta
+
+
 @app.route("/simulador-inss", methods=["GET", "POST"])
 def simulador_inss():
     dados = {
@@ -4673,17 +4831,16 @@ def simulador_inss():
     if request.method == "POST":
         dados = dados_simulador_inss()
         resultado = calcular_simulador_inss(dados)
+        if INSS_PORT_REFIN_ERRO_TABELA_INDISPONIVEL in resultado.get("erros", []):
+            flash(INSS_PORT_REFIN_ERRO_TABELA_INDISPONIVEL, "erro")
+            return redirect(url_for("simulador_inss"))
     prazos = prazos_simulador_inss()
     return render_template(
         "simulador_inss.html",
         dados=dados,
         resultado=resultado,
         prazos=prazos,
-        tabelas_port_refin=INSS_PORT_REFIN_TABELAS,
-        fatores_quali=INSS_PORT_REFIN_FATORES_LIQUIDOS,
-        fatores_quali_mesmo_dia=INSS_PORT_REFIN_FATORES_MESMO_DIA,
-        fatores_quali_dois_dias=INSS_PORT_REFIN_FATORES_DOIS_DIAS,
-        fatores_quali_newcorban_nov05=INSS_PORT_REFIN_FATORES_NEW_CORBAN_20261105,
+        tabelas_port_refin=INSS_PORT_REFIN_TABELAS_ATIVAS,
         mensagem_modelo_padrao=INSS_PORT_REFIN_MENSAGEM_MODELO,
     )
 
@@ -4704,21 +4861,26 @@ def simulador_inss_criar_proposta():
             propostas_lote: list[tuple[dict[str, Any], dict[str, Any]]] = []
             contratos_no_lote: set[str] = set()
             for indice, oferta in enumerate(ofertas_enviadas, start=1):
-                if not isinstance(oferta, dict):
+                if not isinstance(oferta, dict) or not isinstance(oferta.get("contrato"), str):
                     flash(f"A oferta {indice} não é válida.", "erro")
                     return redirect(url_for("simulador_inss"))
+                contrato = oferta["contrato"].split(" · ")
                 dados_oferta = dict(dados_sim)
                 dados_oferta.update({
-                    "banco_atual": primeiro_nome_banco(oferta.get("contrato", "").split(" · ")[0]),
-                    "numero_contrato": limpar_texto(oferta.get("contrato", "").split(" · ")[-1]).replace("Sem número", ""),
+                    "banco_atual": primeiro_nome_banco(contrato[0]),
+                    "numero_contrato": limpar_texto(contrato[-1]).replace("Sem número", ""),
                     "parcela_atual": parse_moeda(oferta.get("parcelaAtual")),
-                    "saldo_quitacao": parse_moeda(oferta.get("saldo")),
-                    "prazo_contrato": max(0, int(parse_moeda(oferta.get("prazoContrato")))),
-                    "parcelas_pagas": max(0, int(parse_moeda(oferta.get("parcelasPagas")))),
+                    "saldo_quitacao": parse_moeda(oferta.get("saldoEntrada", oferta.get("saldo"))),
+                    "saldo_automatico": "on" if oferta.get("saldoAutomatico") is True else "",
+                    "dia_pagamento_beneficio": max(0, min(31, int(decimal_simulador(
+                        parse_moeda(oferta.get("diaBeneficio"))
+                    )))),
+                    "prazo_contrato": max(0, int(decimal_simulador(parse_moeda(oferta.get("prazoContrato"))))),
+                    "parcelas_pagas": max(0, int(decimal_simulador(parse_moeda(oferta.get("parcelasPagas"))))),
                     "taxa_contrato_atual": parse_percentual(oferta.get("taxaContratoAtual")),
                     "data_averbacao": limpar_texto(oferta.get("dataAverbacao")),
                     "tabela_port_refin": limpar_texto(oferta.get("tabelaPortRefin")),
-                    "novo_prazo": max(0, int(parse_moeda(oferta.get("novoPrazo")))),
+                    "novo_prazo": max(0, int(decimal_simulador(parse_moeda(oferta.get("novoPrazo"))))),
                     "nova_parcela": parse_moeda(oferta.get("novaParcela")),
                     "taxa_nova": parse_percentual(oferta.get("taxaNova")),
                     "coeficiente_port_refin": parse_percentual(oferta.get("coeficientePortRefin")),
@@ -4736,11 +4898,15 @@ def simulador_inss_criar_proposta():
                     return redirect(url_for("simulador_inss"))
                 contratos_no_lote.add(chave_contrato)
                 resultado_oferta = calcular_simulador_port_refin(dados_oferta)
+                if INSS_PORT_REFIN_ERRO_TABELA_INDISPONIVEL in resultado_oferta["erros"]:
+                    flash(f"Oferta {indice}: {INSS_PORT_REFIN_ERRO_TABELA_INDISPONIVEL}", "erro")
+                    return redirect(url_for("simulador_inss"))
                 if resultado_oferta["comissao_percentual"] is None:
                     flash(f"Confirme a comissão da tabela da oferta {indice} antes de inserir a proposta.", "erro")
                     return redirect(url_for("simulador_inss"))
-                if resultado_oferta["erros"] or not resultado_oferta["operacao_viavel"]:
-                    flash(f"Revise a oferta {indice} antes de inserir as propostas.", "erro")
+                if not resultado_oferta["pode_inserir_proposta"]:
+                    motivo = " ".join(resultado_oferta["erros"] or resultado_oferta["avisos"])
+                    flash(f"Revise a oferta {indice} antes de inserir as propostas. {motivo}".strip(), "erro")
                     return redirect(url_for("simulador_inss"))
                 propostas_lote.append((dados_oferta, resultado_oferta))
 
@@ -4787,6 +4953,9 @@ def simulador_inss_criar_proposta():
             flash(f"{len(ids_criados)} propostas inseridas a partir do Resumo de Ofertas.", "ok")
             return redirect(url_for("funil"))
         resultado = calcular_simulador_port_refin(dados_sim)
+        if INSS_PORT_REFIN_ERRO_TABELA_INDISPONIVEL in resultado["erros"]:
+            flash(INSS_PORT_REFIN_ERRO_TABELA_INDISPONIVEL, "erro")
+            return redirect(url_for("simulador_inss"))
         if resultado["comissao_percentual"] is None:
             flash("Confirme a comissão desta tabela no NewCorban antes de inserir a proposta.", "erro")
             return render_template(
@@ -4794,25 +4963,18 @@ def simulador_inss_criar_proposta():
                 dados=dados_sim,
                 resultado=resultado,
                 prazos=prazos_simulador_inss(),
-                tabelas_port_refin=INSS_PORT_REFIN_TABELAS,
-                fatores_quali=INSS_PORT_REFIN_FATORES_LIQUIDOS,
-                fatores_quali_mesmo_dia=INSS_PORT_REFIN_FATORES_MESMO_DIA,
-                fatores_quali_dois_dias=INSS_PORT_REFIN_FATORES_DOIS_DIAS,
-                fatores_quali_newcorban_nov05=INSS_PORT_REFIN_FATORES_NEW_CORBAN_20261105,
+                tabelas_port_refin=INSS_PORT_REFIN_TABELAS_ATIVAS,
                 mensagem_modelo_padrao=INSS_PORT_REFIN_MENSAGEM_MODELO,
             )
-        if resultado["erros"] or not resultado["operacao_viavel"]:
-            flash("Revise os dados da simulação antes de inserir a proposta.", "erro")
+        if not resultado["pode_inserir_proposta"]:
+            motivo = " ".join(resultado["erros"] or resultado["avisos"])
+            flash(f"Revise os dados da simulação antes de inserir a proposta. {motivo}".strip(), "erro")
             return render_template(
                 "simulador_inss.html",
                 dados=dados_sim,
                 resultado=resultado,
                 prazos=prazos_simulador_inss(),
-                tabelas_port_refin=INSS_PORT_REFIN_TABELAS,
-                fatores_quali=INSS_PORT_REFIN_FATORES_LIQUIDOS,
-                fatores_quali_mesmo_dia=INSS_PORT_REFIN_FATORES_MESMO_DIA,
-                fatores_quali_dois_dias=INSS_PORT_REFIN_FATORES_DOIS_DIAS,
-                fatores_quali_newcorban_nov05=INSS_PORT_REFIN_FATORES_NEW_CORBAN_20261105,
+                tabelas_port_refin=INSS_PORT_REFIN_TABELAS_ATIVAS,
                 mensagem_modelo_padrao=INSS_PORT_REFIN_MENSAGEM_MODELO,
             )
 
