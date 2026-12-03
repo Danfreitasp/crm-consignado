@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% set funil_dashboard = 'margem' if request.args.get('funil') == 'margem' else 'padrao' %}
 {% set titulo = 'Dashboard' %}
 {% set subtitulo = 'Resumo mensal de propostas, valores e conversões.' %}
 {% set icones_metricas = {
@@ -16,10 +17,23 @@
     'valor_previsto': 'bi-diagram-3',
     'valor_a_receber': 'bi-download',
 } %}
+{% block topbar_tools %}
+<nav class="funnel-switch" id="funilSwitch" aria-label="Alternar entre os funis">
+    {% for chave, info in FUNIS.items() %}
+    <a class="funnel-switch-option{% if funil_dashboard == chave %} is-active{% endif %}"
+       href="{{ url_for('dashboard', funil=chave, mes=dados.mes, somente_mes=('1' if somente_mes else None)) }}"
+       {% if funil_dashboard == chave %}aria-current="page"{% endif %}>
+        <i class="bi {{ 'bi-diagram-3' if chave == 'padrao' else 'bi-graph-up-arrow' }}" aria-hidden="true"></i>
+        <span>{{ info.curto }}</span>
+    </a>
+    {% endfor %}
+</nav>
+{% endblock %}
 {% block content %}
 <section class="card">
     <div class="toolbar">
         <form method="get" class="month-filter dashboard-month-filter">
+            <input type="hidden" name="funil" value="{{ funil_dashboard }}">
             <label>Mês de análise
                 <input type="month" name="mes" value="{{ dados.mes }}">
             </label>
@@ -29,18 +43,19 @@
             </label>
             <button class="btn btn-primary" type="submit"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i><span>Atualizar</span></button>
         </form>
-        <a class="btn" href="{{ url_for('configurar_dashboard') }}"><i class="bi bi-gear" aria-hidden="true"></i><span>Personalizar Dashboard</span></a>
+        {% if funil_dashboard == 'padrao' %}<a class="btn" href="{{ url_for('configurar_dashboard') }}"><i class="bi bi-gear" aria-hidden="true"></i><span>Personalizar Dashboard</span></a>{% endif %}
     </div>
     {% if somente_mes %}
     <p class="dashboard-carryover-note"><i class="bi bi-funnel" aria-hidden="true"></i><span>Filtro ativo: propostas ainda abertas que foram criadas em meses anteriores não entram nos indicadores baseados na criação.</span></p>
-    {% elif dados.propostas_herdadas %}
+    {% elif funil_dashboard == 'padrao' and dados.propostas_herdadas %}
     <p class="dashboard-carryover-note"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i><span>{{ dados.propostas_herdadas }} {{ 'operação ativa de mês anterior foi incluída' if dados.propostas_herdadas == 1 else 'operações ativas de meses anteriores foram incluídas' }} neste mês.</span></p>
     {% endif %}
-    {% if dados.pagas_anteriores %}
+    {% if funil_dashboard == 'padrao' and dados.pagas_anteriores %}
     <p class="dashboard-carryover-note"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i><span>{{ dados.pagas_anteriores }} {{ 'comissão paga de mês anterior ainda não sacada foi migrada' if dados.pagas_anteriores == 1 else 'comissões pagas de meses anteriores ainda não sacadas foram migradas' }} para este mês. Ao marcar como sacada, a proposta volta a aparecer apenas no mês original.</span></p>
     {% endif %}
 </section>
 
+{% if funil_dashboard == 'padrao' %}
 <section class="metrics dashboard-standard-metrics">
     {% for item in metricas_dashboard %}
     <div class="metric-card dashboard-managed-card color-{{ item.cor }}{% if item.chave == 'valor_a_sacar' %} highlight-card{% endif %}{% if item.chave == 'saldo_em_conta' %} saldo-conta-card{% endif %}">
@@ -117,6 +132,7 @@
 </section>
 {% endif %}
 
+{% else %}
 <section class="card dashboard-margem-section" aria-labelledby="dashboardMargemTitle">
     <div class="section-title-row">
         <div>
@@ -177,6 +193,8 @@
     {% endif %}
 </section>
 
+{% endif %}
+{% if funil_dashboard == 'padrao' %}
 <div class="dashboard-charts-grid">
 {% for item in graficos_dashboard %}
 {% if item.tipo == 'grafico_promotoras' %}
@@ -226,4 +244,5 @@
 {% endif %}
 {% endfor %}
 </div>
+{% endif %}
 {% endblock %}

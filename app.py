@@ -256,6 +256,7 @@ CONFIG_INSS_NOVO_COEFICIENTES = "simulador_inss_novo_coeficientes"
 # NewCorban em 05/11/2026; os fatores líquidos abaixo incluem os retornos do
 # simulador para o contrato de referência dessa data. As tabelas equivalentes
 # reaproveitam essa calibração. Catálogo e comissões: lista Quali de 30/11/2026.
+# Comissões reconferidas na lista Qualibanking de 03/12/2026 (INSS, REFIN DA PORT).
 INSS_PORT_REFIN_TABELAS = {
     "675": {"nome": "PORT + REFIN 1,85% 108X MIN 6 MIL", "taxa": 1.85, "prazo": 108, "coeficiente": 0.022851712332, "comissao_percentual": 4.50, "saldo_minimo": 6000, "dias_liberacao_20261105": 0},
     "676": {"nome": "PORT + REFIN 1,83% 108X MIN 6 MIL", "taxa": 1.83, "prazo": 108, "coeficiente": 0.022676602023, "comissao_percentual": 3.00, "saldo_minimo": 6000, "dias_liberacao_20261105": 0},
@@ -5142,6 +5143,10 @@ def api_prazos_simulador_inss():
 
 
 @app.route("/")
+def pagina_inicial():
+    return redirect(url_for("funil"))
+
+
 @app.route("/propostas")
 def index():
     sql, params, filtros = filtros_sql()
@@ -8882,6 +8887,9 @@ def consulta_dashboard(mes: str, incluir_anteriores: bool = True) -> dict[str, A
         incluir_anteriores,
     )
     filtro_vendedora, parametros_vendedora = filtro_sql_vendedora()
+    filtro_funil, parametros_funil = filtro_sql_funil(FUNIL_PADRAO)
+    filtro_vendedora = f"({filtro_vendedora}) AND {filtro_funil}"
+    parametros_vendedora = [*parametros_vendedora, *parametros_funil]
     filtro_mes_encerradas, parametros_mes_encerradas = filtro_encerradas_mes(mes)
     propostas = db.execute(
         f"SELECT * FROM propostas WHERE {filtro_mes_propostas} AND {filtro_vendedora} ORDER BY data_criacao DESC",
@@ -8897,7 +8905,10 @@ def consulta_dashboard(mes: str, incluir_anteriores: bool = True) -> dict[str, A
         """,
         (*parametros_mes_encerradas, *parametros_vendedora),
     ).fetchall()
-    todas_propostas = buscar_todas_propostas_da_vendedora()
+    todas_propostas = db.execute(
+        f"SELECT * FROM propostas WHERE {filtro_vendedora}",
+        parametros_vendedora,
+    ).fetchall()
     placeholders_comissao_prevista = ", ".join("?" for _ in STATUS_COMISSAO_PREVISTA)
     filtro_criacao_comissao_prevista = ""
     parametros_comissao_prevista: list[Any] = [
@@ -9193,6 +9204,9 @@ def calcular_agregado_dashboard(
     if parametros_vendedora:
         where.append(filtro_vendedora)
         params.extend(parametros_vendedora)
+    filtro_funil, parametros_funil = filtro_sql_funil(FUNIL_PADRAO)
+    where.append(filtro_funil)
+    params.extend(parametros_funil)
     if (
         not somar_comissao_por_status_como_operacao
         and filtro_campo in DASHBOARD_FILTRO_CAMPOS
